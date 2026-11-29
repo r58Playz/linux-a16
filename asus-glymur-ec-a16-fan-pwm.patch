@@ -1,0 +1,455 @@
+Subject: [PATCH] platform: arm64: asus-glymur-ec: expose Zenbook A16 fan PWM
+
+Expose the EC's manual duty controls as pwm1 and pwm2 on the UX3607OA.
+Serialize fan selection and mailbox transactions with the existing EC lock.
+The firmware mode is shared, so hold unclaimed channels at full duty while
+any channel requests manual control. Restore the firmware curve when the
+last channel is released, while suspended, and on unbind or shutdown.
+
+Link: https://github.com/zoan37/omarchy-setup/blob/master/zenbook-a16-omarchy-snapdragon.md#7-embedded-controller-and-fan-from-not-controllable-to-manual-pwm
+---
+diff --git a/drivers/platform/arm64/asus-glymur-ec.c b/drivers/platform/arm64/asus-glymur-ec.c
+--- a/drivers/platform/arm64/asus-glymur-ec.c
++++ b/drivers/platform/arm64/asus-glymur-ec.c
+@@ -23,10 +23,13 @@
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
+ #include <linux/leds.h>
++#include <linux/limits.h>
+ #include <linux/lockdep.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/pm.h>
++#include <linux/property.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ #include <linux/units.h>
+ 
+@@ -65,6 +68,14 @@
+   #define ASUS_EC_MBOX_DATA_KBD_EN	0x04
+  #define ASUS_EC_MBOX_SUBCMD_KBD_LVL	0x87
+ 
++#define ASUS_EC_MBOX_CMD_FAN		0x01
++ #define ASUS_EC_MBOX_SUBCMD_PWM_READ	0x0a
++ #define ASUS_EC_MBOX_SUBCMD_FAN_MODE	0x82
++  #define ASUS_EC_FAN_MODE_AUTO		0x00
++  #define ASUS_EC_FAN_MODE_MANUAL	0x02
++ #define ASUS_EC_MBOX_SUBCMD_PWM_WRITE	0x8a
++ #define ASUS_EC_MBOX_SUBCMD_FAN_SELECT	0x8c
++
+ #define ASUS_EC_MBOX_CMD_MISC		0x02
+  #define ASUS_EC_MBOX_SUBCMD_MISC_ENABLE	0x83
+ 
+@@ -74,6 +85,12 @@
+  #define ASUS_EC_TEMP_MAX		0x7f
+ 
+ #define ASUS_EC_KBD_MAX_BRIGHTNESS	3
++#define ASUS_EC_FAN_COUNT		2
++
++enum asus_ec_pwm_enable {
++	ASUS_EC_PWM_MANUAL = 1,
++	ASUS_EC_PWM_AUTO = 2,
++};
+ 
+ static const u8 asus_ec_kbd_levels[] = {
+ 	[0] = 0x00,
+@@ -100,6 +117,11 @@
+ 	struct mutex lock;
+ 	struct device *hwmon_dev;
+ 	struct led_classdev kbd_led;
++	bool has_fan_pwm;
++	/* A manual mode request, including one with uncertain completion. */
++	bool fan_override;
++	unsigned int manual_fans;
++	u8 fan_pwm[ASUS_EC_FAN_COUNT];
+ };
+ 
+ /* RAM addresses are sent MSB first, while returned data is LSB first. */
+@@ -240,29 +262,52 @@
+ 	return -ETIMEDOUT;
+ }
+ 
++static int asus_ec_mailbox_request(struct asus_ec *ec, u8 cmd, u8 sub,
++				   const u8 *data)
++{
++	int ret;
++
++	lockdep_assert_held(&ec->lock);
++
++	ret = asus_ec_wait_mailbox(ec);
++	if (ret < 0)
++		return ret == -ETIMEDOUT ? -EBUSY : ret;
++
++	ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_SUBCMD, sub);
++	if (ret < 0)
++		return ret;
++
++	if (data) {
++		ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_DATA, *data);
++		if (ret < 0)
++			return ret;
++	}
++
++	ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_CMD, cmd);
++	if (ret < 0)
++		return ret;
++
++	return asus_ec_wait_mailbox(ec);
++}
++
+ static int asus_ec_mailbox_cmd(struct asus_ec *ec, u8 cmd, u8 sub, u8 data)
+ {
+-	int ret;
+-
+-	lockdep_assert_held(&ec->lock);
+-
+-	ret = asus_ec_wait_mailbox(ec);
+-	if (ret < 0)
+-		return ret == -ETIMEDOUT ? -EBUSY : ret;
+-
+-	ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_SUBCMD, sub);
+-	if (ret < 0)
+-		return ret;
+-
+-	ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_DATA, data);
+-	if (ret < 0)
+-		return ret;
+-
+-	ret = asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_CMD, cmd);
+-	if (ret < 0)
+-		return ret;
+-
+-	return asus_ec_wait_mailbox(ec);
++	return asus_ec_mailbox_request(ec, cmd, sub, &data);
++}
++
++static int asus_ec_mailbox_read(struct asus_ec *ec, u8 cmd, u8 sub, u8 *data)
++{
++	int ret;
++
++	ret = asus_ec_mailbox_request(ec, cmd, sub, NULL);
++	if (ret < 0)
++		return ret;
++
++	ret = asus_ec_readb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_DATA, data);
++	if (ret < 0)
++		return ret;
++
++	return asus_ec_writeb(ec, ASUS_EC_PAGE_MAILBOX, ASUS_EC_MBOX_REG_DATA, 0);
+ }
+ 
+ static int asus_ec_enable_writes(struct asus_ec *ec)
+@@ -326,6 +371,137 @@
+ 	*rpm = val;
+ 
+ 	return 0;
++}
++
++static int asus_ec_set_fan_pwm(struct asus_ec *ec, int channel, u8 pwm)
++{
++	int ret;
++
++	ret = asus_ec_mailbox_cmd(ec, ASUS_EC_MBOX_CMD_FAN,
++				  ASUS_EC_MBOX_SUBCMD_FAN_SELECT, channel);
++	if (ret < 0)
++		return ret;
++
++	ret = asus_ec_mailbox_cmd(ec, ASUS_EC_MBOX_CMD_FAN,
++				  ASUS_EC_MBOX_SUBCMD_PWM_WRITE, pwm);
++	if (!ret)
++		ec->fan_pwm[channel] = pwm;
++
++	return ret;
++}
++
++static int asus_ec_fans_auto(struct asus_ec *ec)
++{
++	int ret;
++
++	ret = asus_ec_mailbox_cmd(ec, ASUS_EC_MBOX_CMD_FAN,
++				  ASUS_EC_MBOX_SUBCMD_FAN_MODE, ASUS_EC_FAN_MODE_AUTO);
++	if (!ret)
++		ec->fan_override = false;
++
++	return ret;
++}
++
++static int asus_ec_fans_manual(struct asus_ec *ec)
++{
++	int channel, ret;
++
++	ec->fan_override = true;
++	ret = asus_ec_mailbox_cmd(ec, ASUS_EC_MBOX_CMD_FAN,
++				  ASUS_EC_MBOX_SUBCMD_FAN_MODE, ASUS_EC_FAN_MODE_MANUAL);
++	if (ret < 0)
++		return ret;
++
++	for (channel = 0; channel < ASUS_EC_FAN_COUNT; channel++) {
++		ret = asus_ec_set_fan_pwm(ec, channel, ec->fan_pwm[channel]);
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
++static void asus_ec_release_fans(struct asus_ec *ec)
++{
++	int ret;
++
++	ec->manual_fans = 0;
++	if (!ec->fan_override)
++		return;
++
++	ret = asus_ec_fans_auto(ec);
++	if (ret < 0)
++		dev_warn_ratelimited(&ec->client->dev,
++				     "Failed to restore automatic fan control: %d\n", ret);
++}
++
++static void asus_ec_fan_cleanup(void *data)
++{
++	struct asus_ec *ec = data;
++
++	guard(mutex)(&ec->lock);
++	asus_ec_release_fans(ec);
++}
++
++static int asus_ec_set_pwm_enable(struct asus_ec *ec, int channel, long mode)
++{
++	unsigned int fans = ec->manual_fans;
++	int ret = 0;
++
++	lockdep_assert_held(&ec->lock);
++
++	if (mode == ASUS_EC_PWM_MANUAL)
++		fans |= BIT(channel);
++	else if (mode == ASUS_EC_PWM_AUTO)
++		fans &= ~BIT(channel);
++	else
++		return -EINVAL;
++
++	/* Firmware mode is shared. Run unclaimed fans at full speed in manual mode. */
++	if (!fans) {
++		ret = asus_ec_fans_auto(ec);
++	} else if (!ec->manual_fans) {
++		memset(ec->fan_pwm, U8_MAX, sizeof(ec->fan_pwm));
++		ret = asus_ec_fans_manual(ec);
++	} else if (ec->manual_fans & ~fans) {
++		ret = asus_ec_set_fan_pwm(ec, channel, U8_MAX);
++	}
++
++	if (ret < 0)
++		asus_ec_release_fans(ec);
++	else
++		ec->manual_fans = fans;
++
++	return ret;
++}
++
++static int asus_ec_read_pwm(struct asus_ec *ec, u32 attr, int channel, long *val)
++{
++	u8 pwm;
++	int ret;
++
++	guard(mutex)(&ec->lock);
++
++	if (attr == hwmon_pwm_enable) {
++		if (!ec->manual_fans && ec->fan_override)
++			return -EIO;
++
++		/* Report each channel's requested mode to userspace. */
++		*val = ec->manual_fans & BIT(channel) ? ASUS_EC_PWM_MANUAL : ASUS_EC_PWM_AUTO;
++		return 0;
++	}
++
++	ret = asus_ec_mailbox_cmd(ec, ASUS_EC_MBOX_CMD_FAN,
++				  ASUS_EC_MBOX_SUBCMD_FAN_SELECT, channel);
++	if (ret < 0)
++		return ret;
++
++	ret = asus_ec_mailbox_read(ec, ASUS_EC_MBOX_CMD_FAN,
++				   ASUS_EC_MBOX_SUBCMD_PWM_READ, &pwm);
++	if (!ret)
++		*val = pwm;
++
++	return ret;
+ }
+ 
+ static irqreturn_t asus_ec_irq(int irq, void *data)
+@@ -423,10 +599,14 @@
+ 					enum hwmon_sensor_types type,
+ 					u32 attr, int channel)
+ {
++	const struct asus_ec *ec = data;
++
+ 	switch (type) {
+ 	case hwmon_fan:
+ 	case hwmon_temp:
+ 		return 0444;
++	case hwmon_pwm:
++		return ec->has_fan_pwm ? 0644 : 0;
+ 	default:
+ 		return 0;
+ 	}
+@@ -457,9 +637,39 @@
+ 		default:
+ 			return -EINVAL;
+ 		}
++	case hwmon_pwm:
++		return asus_ec_read_pwm(ec, attr, channel, val);
+ 	default:
+ 		return -EINVAL;
+ 	}
++}
++
++static int asus_ec_hwmon_write(struct device *dev,
++			       enum hwmon_sensor_types type,
++			       u32 attr, int channel, long val)
++{
++	struct asus_ec *ec = dev_get_drvdata(dev);
++	int ret;
++
++	if (type != hwmon_pwm)
++		return -EOPNOTSUPP;
++
++	guard(mutex)(&ec->lock);
++
++	if (attr == hwmon_pwm_enable)
++		return asus_ec_set_pwm_enable(ec, channel, val);
++	if (attr != hwmon_pwm_input)
++		return -EOPNOTSUPP;
++	if (val < 0 || val > U8_MAX)
++		return -EINVAL;
++	if (!(ec->manual_fans & BIT(channel)))
++		return -EBUSY;
++
++	ret = asus_ec_set_fan_pwm(ec, channel, val);
++	if (ret < 0)
++		asus_ec_release_fans(ec);
++
++	return ret;
+ }
+ 
+ static int asus_ec_hwmon_read_string(struct device *dev,
+@@ -489,6 +699,9 @@
+ 	HWMON_CHANNEL_INFO(fan,
+ 			   HWMON_F_INPUT,
+ 			   HWMON_F_INPUT),
++	HWMON_CHANNEL_INFO(pwm,
++			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE,
++			   HWMON_PWM_INPUT | HWMON_PWM_ENABLE),
+ 	NULL
+ };
+ 
+@@ -496,6 +709,7 @@
+ 	.is_visible	= asus_ec_hwmon_is_visible,
+ 	.read		= asus_ec_hwmon_read,
+ 	.read_string	= asus_ec_hwmon_read_string,
++	.write		= asus_ec_hwmon_write,
+ };
+ 
+ static const struct hwmon_chip_info asus_ec_hwmon_chip_info = {
+@@ -515,6 +729,7 @@
+ 		return -ENOMEM;
+ 
+ 	ec->client = client;
++	ec->has_fan_pwm = device_is_compatible(dev, "asus,zenbook-a16-ux3607oa-ec");
+ 	i2c_set_clientdata(client, ec);
+ 
+ 	ret = devm_mutex_init(dev, &ec->lock);
+@@ -551,6 +766,12 @@
+ 					IRQF_ONESHOT, dev_name(dev), ec);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to request IRQ\n");
++
++	if (ec->has_fan_pwm) {
++		ret = devm_add_action_or_reset(dev, asus_ec_fan_cleanup, ec);
++		if (ret)
++			return ret;
++	}
+ 
+ 	ec->hwmon_dev = devm_hwmon_device_register_with_info(dev,
+ 							     "asus_glymur_ec",
+@@ -567,22 +788,56 @@
+ 
+ static int asus_glymur_ec_modern_standby(struct asus_ec *ec, u8 val)
+ {
+-	guard(mutex)(&ec->lock);
++	lockdep_assert_held(&ec->lock);
+ 
+ 	return i2c_smbus_write_byte_data(ec->client,
+ 					 ASUS_QCOM_EC_MODERN_STANDBY_CMD, val);
+ }
+ 
++static void asus_ec_resume_fans(struct asus_ec *ec)
++{
++	int ret;
++
++	if (!ec->manual_fans)
++		return;
++
++	ret = asus_ec_fans_manual(ec);
++	if (ret < 0) {
++		dev_warn(&ec->client->dev, "Failed to resume manual fan control: %d\n", ret);
++		asus_ec_release_fans(ec);
++	}
++}
++
+ static int asus_glymur_ec_suspend(struct device *dev)
+ {
+-	return asus_glymur_ec_modern_standby(dev_get_drvdata(dev),
+-					     ASUS_QCOM_EC_MODERN_STANDBY_ENTER);
++	struct asus_ec *ec = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&ec->lock);
++
++	ret = ec->fan_override ? asus_ec_fans_auto(ec) : 0;
++	if (!ret)
++		ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_ENTER);
++	if (ret < 0)
++		asus_ec_resume_fans(ec);
++
++	return ret;
+ }
+ 
+ static int asus_glymur_ec_resume(struct device *dev)
+ {
+-	return asus_glymur_ec_modern_standby(dev_get_drvdata(dev),
+-					     ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
++	struct asus_ec *ec = dev_get_drvdata(dev);
++	int ret;
++
++	guard(mutex)(&ec->lock);
++
++	ret = asus_glymur_ec_modern_standby(ec, ASUS_QCOM_EC_MODERN_STANDBY_EXIT);
++	if (ret < 0)
++		asus_ec_release_fans(ec);
++	else
++		asus_ec_resume_fans(ec);
++
++	return ret;
+ }
+ 
+ static DEFINE_SIMPLE_DEV_PM_OPS(asus_glymur_ec_pm_ops,
+@@ -601,6 +856,11 @@
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(i2c, asus_glymur_ec_id);
++
++static void asus_glymur_ec_shutdown(struct i2c_client *client)
++{
++	asus_ec_fan_cleanup(i2c_get_clientdata(client));
++}
+ 
+ static struct i2c_driver asus_glymur_ec_driver = {
+ 	.driver = {
+@@ -609,6 +869,7 @@
+ 		.pm		= pm_sleep_ptr(&asus_glymur_ec_pm_ops),
+ 	},
+ 	.probe		= asus_glymur_ec_probe,
++	.shutdown	= asus_glymur_ec_shutdown,
+ 	.id_table	= asus_glymur_ec_id,
+ };
+ module_i2c_driver(asus_glymur_ec_driver);

@@ -1,0 +1,29 @@
+diff --git a/drivers/soc/qcom/pmic_glink.c b/drivers/soc/qcom/pmic_glink.c
+--- a/drivers/soc/qcom/pmic_glink.c
++++ b/drivers/soc/qcom/pmic_glink.c
+@@ -319,11 +319,11 @@
+ 	if (!pg->data)
+ 		return -EINVAL;
+ 
+-	pg->pdr = pdr_handle_alloc(pmic_glink_pdr_callback, pg);
+-	if (IS_ERR(pg->pdr)) {
+-		ret = dev_err_probe(&pdev->dev, PTR_ERR(pg->pdr),
+-				    "failed to initialize pdr\n");
+-		return ret;
++	if (pg->data->charger_pdr_service_name && pg->data->charger_pdr_service_path) {
++		pg->pdr = pdr_handle_alloc(pmic_glink_pdr_callback, pg);
++		if (IS_ERR(pg->pdr))
++			return dev_err_probe(&pdev->dev, PTR_ERR(pg->pdr),
++					     "failed to initialize pdr\n");
+ 	}
+ 
+ 	if (pg->data->client_mask & BIT(PMIC_GLINK_CLIENT_UCSI)) {
+@@ -342,7 +342,7 @@
+ 			goto out_release_altmode_aux;
+ 	}
+ 
+-	if (pg->data->charger_pdr_service_name && pg->data->charger_pdr_service_path) {
++	if (pg->pdr) {
+ 		service = pdr_add_lookup(pg->pdr, pg->data->charger_pdr_service_name,
+ 					 pg->data->charger_pdr_service_path);
+ 		if (IS_ERR(service)) {

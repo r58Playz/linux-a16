@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 9 Oct 2026 11:15:55 +0800
+Subject: [PATCH v2 03/20] drm/bridge-connector: Attach max bpc for non-HDMI
+ bridges
+
+Allow non-HDMI bridges to advertise their output bit-depth limit through
+max_bpc. Attach the max bpc property when the lowest reported limit in the
+chain exceeds 8, ignoring bridges that do not report a limit. This lets
+DP drivers expose deep-color support without attaching the property in
+their connector initialization code.
+
+Use a lower bound of 6 for DP and eDP, which support 6 bpc RGB output, and
+8 for other connector types. Keep the existing HDMI registration path.
+The property can be attached before connector state allocation; the
+atomic state helper initializes its default when state is created.
+
+On linux-a16, keep the newer HDMI connector setup and its TMDS limit.
+Track the chain max bpc for non-HDMI connectors.
+
+Link: https://lore.kernel.org/r/20261009-msm-dp-hdr10-v2-3-1835d4966da3@radxa.com
+Assisted-by: LLM
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/gpu/drm/display/drm_bridge_connector.c | 18 ++++++++++++++++++
+ include/drm/drm_bridge.h                       | 11 ++++++++---
+ 2 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/display/drm_bridge_connector.c b/drivers/gpu/drm/display/drm_bridge_connector.c
+index 81f3e26f6fdf5bf1527437851cf02128529ff1a6..3c704c8a6132126f7b22c6009c016a856f681a0e 100644
+--- a/drivers/gpu/drm/display/drm_bridge_connector.c
++++ b/drivers/gpu/drm/display/drm_bridge_connector.c
+@@ -861,6 +861,7 @@ struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+ 	struct drm_connector *connector;
+ 	struct i2c_adapter *ddc = NULL;
+ 	struct drm_bridge *panel_bridge __free(drm_bridge_put) = NULL;
++	unsigned int chain_max_bpc = 0;
+ 	bool support_hdcp = false;
+ 	int connector_type;
+ 	int ret;
+@@ -1021,6 +1022,10 @@ struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+ 			panel_bridge = drm_bridge_get(bridge);
+ 		}
+ 
++		if (bridge->max_bpc)
++			chain_max_bpc = chain_max_bpc ?
++				min(chain_max_bpc, bridge->max_bpc) : bridge->max_bpc;
++
+ 		if (bridge->support_hdcp)
+ 			support_hdcp = true;
+ 	}
+@@ -1085,6 +1090,19 @@ struct drm_connector *drm_bridge_connector_init(struct drm_device *drm,
+ 					  connector_type, ddc);
+ 		if (ret)
+ 			return ERR_PTR(ret);
++
++		if (chain_max_bpc > 8) {
++			unsigned int min_bpc = 8;
++
++			if (connector_type == DRM_MODE_CONNECTOR_DisplayPort ||
++			    connector_type == DRM_MODE_CONNECTOR_eDP)
++				min_bpc = 6;
++
++			ret = drm_connector_attach_max_bpc_property(connector, min_bpc,
++								    chain_max_bpc);
++			if (ret)
++				return ERR_PTR(ret);
++		}
+ 	}
+ 
+ 	if (bridge_connector->bridge_hdmi_audio ||
+diff --git a/include/drm/drm_bridge.h b/include/drm/drm_bridge.h
+index 1981d24a700d2218a398a59f05430f1ac14f0079..cd2d239bc46b79faa17aca83540c5d4711d9b735 100644
+--- a/include/drm/drm_bridge.h
++++ b/include/drm/drm_bridge.h
+@@ -1138,9 +1138,14 @@ struct drm_bridge {
+ 	unsigned long long max_tmds_char_rate;
+ 
+ 	/**
+-	 * @max_bpc: Maximum bits per char the HDMI bridge supports. Allowed
+-	 * values are 8, 10 and 12. This is only relevant if
+-	 * @DRM_BRIDGE_OP_HDMI is set.
++	 * @max_bpc: Maximum bits per color component the bridge supports.
++	 * Zero means that the bridge does not report a limit. For HDMI bridges
++	 * with @DRM_BRIDGE_OP_HDMI set, allowed values are 8, 10 and 12.
++	 *
++	 * For non-HDMI connectors, drm_bridge_connector_init() attaches the
++	 * max bpc property when the lowest nonzero limit in the bridge chain
++	 * exceeds 8. Bridges remain responsible for validating configurations
++	 * against any limits not reported here.
+ 	 */
+ 	unsigned int max_bpc;
+ 

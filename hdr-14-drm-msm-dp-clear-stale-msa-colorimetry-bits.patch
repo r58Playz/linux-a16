@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 9 Oct 2026 11:16:06 +0800
+Subject: [PATCH v2 14/20] drm/msm/dp: Clear stale MSA colorimetry bits
+
+The MISC0 update clears the bit-depth field but only ORs in the new
+colorimetry value. Bits from the previous stream can therefore survive
+when the new value clears them.
+
+Clear the colorimetry field together with the bit-depth field before
+programming the new stream.
+
+Link: https://lore.kernel.org/r/20261009-msm-dp-hdr10-v2-14-1835d4966da3@radxa.com
+Assisted-by: LLM
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 81c82bc50d9cdb395f355854f55bfe9da51ee97e..4437e0821779d99f64e54835793c43a09aa3a0df 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -538,7 +538,8 @@ static void msm_dp_ctrl_config_misc1_misc0(struct msm_dp_ctrl_private *ctrl,
+ 	misc_val = msm_dp_read_stream_link(ctrl, msm_dp_panel->stream_id, REG_DP_MISC1_MISC0);
+ 
+ 	/* clear bpp bits */
+-	misc_val &= ~(0x07 << DP_MISC0_TEST_BITS_DEPTH_SHIFT);
++	misc_val &= ~((0x07 << DP_MISC0_TEST_BITS_DEPTH_SHIFT) |
++		      GENMASK(4, 1));
+ 	misc_val |= colorimetry_cfg << DP_MISC0_COLORIMETRY_CFG_SHIFT;
+ 	misc_val |= test_bits_depth << DP_MISC0_TEST_BITS_DEPTH_SHIFT;
+ 	/* Configure clock to synchronous mode */

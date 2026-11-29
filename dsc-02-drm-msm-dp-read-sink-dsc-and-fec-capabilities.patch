@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Thu, 19 Nov 2026 05:22:31 -0500
+Subject: [PATCH] drm/msm/dp: read the sink DSC and FEC capabilities
+
+Display Stream Compression over DisplayPort needs the decoder
+capabilities of the sink, and for external DisplayPort sinks also
+Forward Error Correction, which is mandatory when DSC is used on a DP
+link.
+
+Read the DSC receiver capabilities from DPCD 0x60-0x6f for DP 1.4 and
+eDP 1.4 sinks, and the FEC capability from DPCD 0x90 for DP sinks, so
+they can be used to decide whether and how to enable DSC. As for the
+other optional capabilities, a failed read is not cached, so that the
+discovery is retried later.
+
+linux-a16 backport: Cache the DSC capabilities alongside the existing linux-a16 eDP link
+capabilities, including the early probe before the first modeset.
+
+Link: https://github.com/radxa/kernel/commit/e30147c1ce6253a3f8f0a7b8b216b996f3d9783f
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/gpu/drm/msm/dp/dp_panel.c | 48 +++++++++++++++++++++++++++++--
+ drivers/gpu/drm/msm/dp/dp_panel.h |  2 ++
+ 2 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index 2259af1a381620c091b2ed272e0836ac7de99bf7..144033c6b651d8d0cd6877dcaa5c66e0d173f32e 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -185,6 +185,45 @@ static bool msm_dp_panel_read_psr_cap(struct msm_dp_panel_private *panel)
+ 	return true;
+ }
+ 
++static int msm_dp_panel_read_dsc_caps(struct msm_dp_panel_private *panel,
++				      u8 edp_rev)
++{
++	struct msm_dp_panel *msm_dp_panel = &panel->msm_dp_panel;
++	bool is_edp = msm_dp_panel->dpcd[DP_EDP_CONFIGURATION_CAP];
++	int rc;
++
++	/* DSC was introduced in DP 1.4 and eDP 1.4. */
++	if (is_edp ? edp_rev < DP_EDP_14 :
++	    msm_dp_panel->dpcd[DP_DPCD_REV] < DP_DPCD_REV_14)
++		return 0;
++
++	rc = drm_dp_dpcd_read_data(panel->aux, DP_DSC_SUPPORT,
++				   msm_dp_panel->dsc_dpcd,
++				   sizeof(msm_dp_panel->dsc_dpcd));
++	if (rc)
++		goto err;
++
++	/* FEC is not defined for eDP, DSC does not need it there. */
++	if (!is_edp) {
++		rc = drm_dp_dpcd_read_byte(panel->aux, DP_FEC_CAPABILITY,
++					   &msm_dp_panel->fec_cap);
++		if (rc)
++			goto err;
++	}
++
++	drm_dbg_dp(panel->drm_dev, "DSC DPCD: %*ph, FEC capability: %#x\n",
++		   (int)sizeof(msm_dp_panel->dsc_dpcd), msm_dp_panel->dsc_dpcd,
++		   msm_dp_panel->fec_cap);
++
++	return 0;
++
++err:
++	memset(msm_dp_panel->dsc_dpcd, 0, sizeof(msm_dp_panel->dsc_dpcd));
++	msm_dp_panel->fec_cap = 0;
++
++	return rc;
++}
++
+ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel,
+ 				  bool *caps_valid)
+ {
+@@ -193,6 +232,7 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel,
+ 	struct msm_dp_link_info *link_info;
+ 	struct msm_dp_link *link;
+ 	u8 *dpcd, major, minor;
++	u8 edp_rev = 0;
+ 
+ 	panel = container_of(msm_dp_panel, struct msm_dp_panel_private, msm_dp_panel);
+ 	dpcd = msm_dp_panel->dpcd;
+@@ -228,8 +268,6 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel,
+ 
+ 	/* eDP sink */
+ 	if (msm_dp_panel->dpcd[DP_EDP_CONFIGURATION_CAP]) {
+-		u8 edp_rev;
+-
+ 		rc = drm_dp_dpcd_read_byte(panel->aux, DP_EDP_DPCD_REV, &edp_rev);
+ 		if (rc)
+ 			return rc;
+@@ -313,6 +351,10 @@ static int msm_dp_panel_read_dpcd(struct msm_dp_panel *msm_dp_panel,
+ 	if (!msm_dp_panel_read_psr_cap(panel))
+ 		*caps_valid = false;
+ 
++	/* Retry discovery rather than caching a failed optional read. */
++	if (msm_dp_panel_read_dsc_caps(panel, edp_rev))
++		*caps_valid = false;
++
+ 	return 0;
+ }
+ 
+@@ -379,6 +421,8 @@ int msm_dp_panel_read_link_caps(struct msm_dp_panel *msm_dp_panel,
+ 	msm_dp_panel->caps_cached = false;
+ 	memset(&msm_dp_panel->link_info, 0, sizeof(msm_dp_panel->link_info));
+ 	memset(&msm_dp_panel->psr_cap, 0, sizeof(msm_dp_panel->psr_cap));
++	memset(msm_dp_panel->dsc_dpcd, 0, sizeof(msm_dp_panel->dsc_dpcd));
++	msm_dp_panel->fec_cap = 0;
+ 	msm_dp_panel->vsc_sdp_supported = false;
+ 	rc = msm_dp_panel_read_dpcd(msm_dp_panel, &caps_valid);
+ 	if (rc) {
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.h b/drivers/gpu/drm/msm/dp/dp_panel.h
+index c4a2b13f6f7fde4fe092bdc6307da039151d6ab3..1c851ac2ca2cd6e8834dce203aceac7080759e62 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.h
++++ b/drivers/gpu/drm/msm/dp/dp_panel.h
+@@ -40,6 +40,8 @@ struct msm_dp_panel {
+ 	/* dpcd raw data */
+ 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
+ 	u8 downstream_ports[DP_MAX_DOWNSTREAM_PORTS];
++	u8 dsc_dpcd[DP_DSC_RECEIVER_CAP_SIZE];
++	u8 fec_cap;
+ 
+ 	struct msm_dp_link_info link_info;
+ 	struct drm_connector *connector;

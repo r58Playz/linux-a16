@@ -1,0 +1,23 @@
+Subject: [PATCH] drm/msm/dpu: Clear DSC block pointers when resources are released
+
+The encoder updates its DSC mask on every modeset, but only replaces
+pointers for blocks assigned to the new mode. After switching from a
+compressed mode to an uncompressed mode, dpu_encoder_use_dsc_merge()
+counts the old pointers and incorrectly reports a DSC merge topology.
+This prevents a dual-mixer uncompressed mode from enabling the 3D merge
+needed to feed both mixers into the interface.
+
+Clear pointers for blocks that are no longer assigned so the encoder's
+DSC block array and mask describe the same configuration.
+
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -1241,6 +1241,8 @@ static void dpu_encoder_virt_atomic_mode_set(struct drm_encoder *drm_enc,
+ 		dpu_enc->hw_dsc[i] = to_dpu_hw_dsc(hw_dsc[i]);
+ 		dsc_mask |= BIT(dpu_enc->hw_dsc[i]->idx - DSC_0);
+ 	}
++	for (; i < MAX_CHANNELS_PER_ENC; i++)
++		dpu_enc->hw_dsc[i] = NULL;
+ 
+ 	dpu_enc->dsc_mask = dsc_mask;
+ 

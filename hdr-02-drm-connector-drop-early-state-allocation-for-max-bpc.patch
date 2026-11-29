@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 9 Oct 2026 11:15:54 +0800
+Subject: [PATCH v2 02/20] drm/connector: Drop early state allocation for max
+ bpc registration
+
+The max bpc property can now be attached before connector state exists,
+and the atomic state helper restores its default when creating state.
+Remove the early state allocation that was only needed to satisfy the
+old property attachment requirement in the HDMI connector helper, Meson
+and DW HDMI.
+
+Update the HDMI connector tests to check bit-depth defaults after the
+normal mode configuration reset, and check that property registration
+itself no longer allocates state.
+
+On linux-a16, remove the state allocation from the newer HDMI
+initializer. Max-bpc registration no longer needs it.
+
+Link: https://lore.kernel.org/r/20261009-msm-dp-hdr10-v2-2-1835d4966da3@radxa.com
+Assisted-by: LLM
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/gpu/drm/bridge/synopsys/dw-hdmi.c  |  6 ------
+ drivers/gpu/drm/drm_connector.c            | 18 ------------------
+ drivers/gpu/drm/meson/meson_encoder_hdmi.c |  6 ------
+ drivers/gpu/drm/tests/drm_connector_test.c |  9 +++++++++
+ 4 files changed, 9 insertions(+), 30 deletions(-)
+
+diff --git a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+index e75b128fad2c3043580a1d029438904a090525f9..2f2b503151afe488d3343a2e6b00fc88b91f3d45 100644
+--- a/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
++++ b/drivers/gpu/drm/bridge/synopsys/dw-hdmi.c
+@@ -2601,12 +2601,6 @@ static int dw_hdmi_connector_create(struct dw_hdmi *hdmi)
+ 				    DRM_MODE_CONNECTOR_HDMIA,
+ 				    hdmi->ddc);
+ 
+-	/*
+-	 * drm_connector_attach_max_bpc_property() requires the
+-	 * connector to have a state.
+-	 */
+-	drm_atomic_helper_connector_reset(connector);
+-
+ 	drm_connector_attach_max_bpc_property(connector, 8, 16);
+ 
+ 	if (hdmi->version >= 0x200a && hdmi->plat_data->use_drm_infoframe)
+diff --git a/drivers/gpu/drm/drm_connector.c b/drivers/gpu/drm/drm_connector.c
+index 1bd196094f3ce439eec8b47d6864e2da0ff45df4..e96e0e0b14db3590d28f0ca01950ca16f3f080cb 100644
+--- a/drivers/gpu/drm/drm_connector.c
++++ b/drivers/gpu/drm/drm_connector.c
+@@ -758,24 +758,6 @@ int drmm_connector_hdmi_ini2(struct drm_device *dev,
+ 	strtomem_pad(connector->hdmi.vendor, vendor, 0);
+ 	strtomem_pad(connector->hdmi.product, product, 0);
+ 
+-	/*
+-	 * drm_connector_attach_max_bpc_property() requires the
+-	 * connector to have a state.
+-	 */
+-	if (connector->funcs->atomic_create_state) {
+-		struct drm_connector_state *state;
+-
+-		state = connector->funcs->atomic_create_state(connector);
+-		if (IS_ERR(state))
+-			return PTR_ERR(state);
+-
+-		connector->state = state;
+-	} else if (connector->funcs->reset) {
+-		connector->funcs->reset(connector);
+-		if (!connector->state)
+-			return -ENOMEM;
+-	}
+-
+ 	drm_connector_attach_max_bpc_property(connector, 8, max_bpc);
+ 	connector->max_bpc = max_bpc;
+ 
+diff --git a/drivers/gpu/drm/meson/meson_encoder_hdmi.c b/drivers/gpu/drm/meson/meson_encoder_hdmi.c
+index 0f9cfc7235dbf1d05dbbf042d831394cef31ba56..00bff197be80ba0d1b427e4c44a247f2a1c6f755 100644
+--- a/drivers/gpu/drm/meson/meson_encoder_hdmi.c
++++ b/drivers/gpu/drm/meson/meson_encoder_hdmi.c
+@@ -442,12 +442,6 @@ int meson_encoder_hdmi_probe(struct meson_drm *priv)
+ 	 * encoder->[hdmi encoder bridge]->[dw-hdmi bridge]->[display connector bridge]->[display connector]
+ 	 */
+ 
+-	/*
+-	 * drm_connector_attach_max_bpc_property() requires the
+-	 * connector to have a state.
+-	 */
+-	drm_atomic_helper_connector_reset(meson_encoder_hdmi->connector);
+-
+ 	if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL) ||
+ 	    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+ 	    meson_vpu_is_compatible(priv, VPU_COMPATIBLE_G12A))
+diff --git a/drivers/gpu/drm/tests/drm_connector_test.c b/drivers/gpu/drm/tests/drm_connector_test.c
+index ed2c2d4992cc233260ae29e13c38942b72ec1a88..f5aa4339fcf1bdc966a9ff8c90c10ec08c7b23a8 100644
+--- a/drivers/gpu/drm/tests/drm_connector_test.c
++++ b/drivers/gpu/drm/tests/drm_connector_test.c
+@@ -1036,7 +1036,10 @@ static void drm_test_connector_hdmi_init_bpc_8(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, ret, 0);
+ 	KUNIT_EXPECT_EQ(test, val, 8);
+ 
++	KUNIT_EXPECT_NULL(test, connector->state);
++	drm_mode_config_reset(&priv->drm);
+ 	state = connector->state;
++	KUNIT_ASSERT_NOT_NULL(test, state);
+ 	KUNIT_EXPECT_EQ(test, state->max_bpc, 8);
+ 	KUNIT_EXPECT_EQ(test, state->max_requested_bpc, 8);
+ 
+@@ -1077,7 +1080,10 @@ static void drm_test_connector_hdmi_init_bpc_10(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, ret, 0);
+ 	KUNIT_EXPECT_EQ(test, val, 10);
+ 
++	KUNIT_EXPECT_NULL(test, connector->state);
++	drm_mode_config_reset(&priv->drm);
+ 	state = connector->state;
++	KUNIT_ASSERT_NOT_NULL(test, state);
+ 	KUNIT_EXPECT_EQ(test, state->max_bpc, 10);
+ 	KUNIT_EXPECT_EQ(test, state->max_requested_bpc, 10);
+ 
+@@ -1118,7 +1124,10 @@ static void drm_test_connector_hdmi_init_bpc_12(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, ret, 0);
+ 	KUNIT_EXPECT_EQ(test, val, 12);
+ 
++	KUNIT_EXPECT_NULL(test, connector->state);
++	drm_mode_config_reset(&priv->drm);
+ 	state = connector->state;
++	KUNIT_ASSERT_NOT_NULL(test, state);
+ 	KUNIT_EXPECT_EQ(test, state->max_bpc, 12);
+ 	KUNIT_EXPECT_EQ(test, state->max_requested_bpc, 12);
+ 

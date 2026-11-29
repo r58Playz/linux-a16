@@ -1,0 +1,543 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Thu, 19 Nov 2026 05:30:35 -0500
+Subject: [PATCH] drm/msm/dp: enable Display Stream Compression for SST streams
+
+Use DSC to drive modes that exceed the bandwidth of the link, for
+instance 4K at high refresh rates or on a link limited to two lanes
+when the USB-C port also carries USB 3.
+
+DSC is only enabled when the stream would not fit the link otherwise
+with at least 8 bpc, so that the configuration of displays that work
+today does not change, and only when both ends support it:
+
+- the DPU has at least two DSC encoders, a compressed stream being
+  split between two of them, and the mode is not wider than they can
+  handle,
+- the controller supports compression and the wide bus,
+- the sink supports DSC for RGB, and FEC for DP sinks.
+
+The stream is compressed to 8 bpp from 10 or 8 bpc, the highest depth
+allowed by the connector and supported by the sink being used. The
+configuration uses two or four slices per line, the fewest that satisfy
+the slice width and throughput limits of the sink, and the DSC 1.2 rate
+control parameters if the sink supports DSC 1.2.
+
+The configuration is computed in the atomic check of the SST bridge
+and stored in the bridge state, from where it is used by the DPU. Modes
+which only fit the link once compressed are now reported as valid. MST
+streams are not compressed.
+
+linux-a16 backport: Use the linux-a16 link capability cache and preserve the HDR 10 bpc
+minimum when choosing whether to compress. Recheck modeset state when
+DSC changes and preserve its resources during color management updates.
+
+Link: https://github.com/radxa/kernel/commit/1bbad68e1b5aff320f46943751dd13aaec917018
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c |  13 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c  |  18 +++-
+ drivers/gpu/drm/msm/dp/dp_display.c      | 131 +++++++++++++++++++++--
+ drivers/gpu/drm/msm/dp/dp_drm.c          |  11 +-
+ drivers/gpu/drm/msm/dp/dp_panel.c        | 120 +++++++++++++++++++++
+ drivers/gpu/drm/msm/dp/dp_panel.h        |   7 ++
+ drivers/gpu/drm/msm/msm_drv.h            |   6 +-
+ 7 files changed, 294 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 77a2d1f6700d0a956b95785c40e3f0eabf0ba967..cc2c47dbefd5206d3aa7993f2a463a4fd80f7e99 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1439,6 +1439,7 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
+ 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
+ 	struct dpu_global_state *global_state;
+ 	struct dpu_crtc_state *cstate;
++	struct drm_encoder *encoder;
+ 	struct msm_display_topology topology;
+ 	int ret;
+ 
+@@ -1454,6 +1455,18 @@ static int dpu_crtc_assign_resources(struct drm_crtc *crtc,
+ 	if (!crtc_state->enable)
+ 		return 0;
+ 
++	/*
++	 * A color management update may reassign resources without a modeset.
++	 * Include the current bridge states so DSC stays in the topology.
++	 */
++	if (crtc_state->color_mgmt_changed) {
++		drm_for_each_encoder_mask(encoder, crtc->dev, crtc_state->encoder_mask) {
++			ret = drm_atomic_add_encoder_bridges(crtc_state->state, encoder);
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	topology = dpu_crtc_get_topology(crtc, dpu_kms, crtc_state);
+ 	ret = dpu_rm_reserve(&dpu_kms->rm, global_state,
+ 			     crtc_state->crtc, &topology);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index cc86e06790c4f158d7e9fb7143f00d0cb96e431f..924c5760d776c617ce1e321f373235f01200967f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -52,6 +52,9 @@
+ #define DPU_DEBUGFS_DIR "msm_dpu"
+ #define DPU_DEBUGFS_HWMASKNAME "hw_log_mask"
+ 
++#define DPU_1_x_MAX_DSC_ENCODER_WIDTH	2048
++#define DPU_8_x_MAX_DSC_ENCODER_WIDTH	2560
++
+ bool dpu_use_virtual_planes = true;
+ module_param(dpu_use_virtual_planes, bool, 0);
+ 
+@@ -654,9 +657,21 @@ static int _dpu_kms_initialize_displayport(struct drm_device *dev,
+ 	struct drm_encoder *encoder = NULL;
+ 	struct msm_display_info info;
+ 	bool yuv_supported;
++	unsigned int dsc_max_width = 0;
+ 	int rc;
+ 	int i;
+ 
++	/*
++	 * A compressed DP stream is always split between two DSC encoders,
++	 * see dpu_encoder_update_topology().
++	 */
++	if (dpu_kms->catalog->dsc_count >= 2) {
++		if (dpu_kms->catalog->mdss_ver->core_major_ver < 6)
++			dsc_max_width = 2 * DPU_1_x_MAX_DSC_ENCODER_WIDTH;
++		else
++			dsc_max_width = 2 * DPU_8_x_MAX_DSC_ENCODER_WIDTH;
++	}
++
+ 	for (i = 0; i < ARRAY_SIZE(priv->kms->dp); i++) {
+ 		if (!priv->kms->dp[i])
+ 			continue;
+@@ -673,7 +688,8 @@ static int _dpu_kms_initialize_displayport(struct drm_device *dev,
+ 		}
+ 
+ 		yuv_supported = !!dpu_kms->catalog->cdm;
+-		rc = msm_dp_modeset_init(priv->kms->dp[i], dev, encoder, yuv_supported);
++		rc = msm_dp_modeset_init(priv->kms->dp[i], dev, encoder, yuv_supported,
++					 dsc_max_width);
+ 		if (rc) {
+ 			DPU_ERROR("modeset_init failed for DP, rc = %d\n", rc);
+ 			return rc;
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index beed8073f30efe1982eb1b0ad18dc9fec51b858f..b7853124e3b1bf0f9b4eceb9a1b7082f1afa8264 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -88,6 +88,8 @@ struct msm_dp_display_private {
+ 	u32 hpd_isr_status;
+ 
+ 	bool wide_bus_supported;
++	/* Maximum width of a compressed stream, 0 if DSC is not supported. */
++	unsigned int dsc_max_width;
+ 
+ 	struct msm_dp_audio *audio;
+ 
+@@ -742,6 +744,84 @@ static int msm_dp_display_set_mode(struct msm_dp *msm_dp_display,
+ 	return 0;
+ }
+ 
++static bool msm_dp_display_dsc_supported(struct msm_dp_display_private *dp,
++					 const struct drm_display_info *info,
++					 const struct drm_display_mode *mode)
++{
++	struct msm_dp_panel *panel = dp->panel;
++
++	lockdep_assert_held(&dp->plugged_lock);
++
++	/*
++	 * The DTO and the DPU interface timings are only set up for a
++	 * compressed stream transferred on a wide bus.
++	 */
++	if (!dp->dsc_max_width || !dp->wide_bus_supported ||
++	    panel->hw_revision < DP_HW_VERSION_1_2)
++		return false;
++
++	if (panel->video_test ||
++	    mode->hdisplay > dp->dsc_max_width ||
++	    drm_mode_is_420_only(info, mode))
++		return false;
++
++	if (!drm_dp_sink_supports_dsc(panel->dsc_dpcd))
++		return false;
++
++	/* FEC is mandatory to transfer a compressed stream over DP. */
++	return dp->msm_dp_display.is_edp || drm_dp_sink_supports_fec(panel->fec_cap);
++}
++
++static int msm_dp_display_compute_dsc(struct msm_dp_display_private *dp,
++				      struct msm_dp_bridge_state *state,
++				      const struct drm_display_info *info,
++				      const struct drm_display_mode *mode,
++				      unsigned int max_bpc, bool hdr)
++{
++	static const unsigned int bpcs[] = { 10, 8 };
++	const struct msm_dp_link_info *link_info = &dp->panel->link_info;
++	bool is_edp = dp->msm_dp_display.is_edp;
++	unsigned int i;
++	int ret = -EOPNOTSUPP;
++
++	if (!msm_dp_display_dsc_supported(dp, info, mode))
++		return ret;
++
++	max_bpc = min(info->bpc ? info->bpc : 8, max_bpc);
++
++	for (i = 0; i < ARRAY_SIZE(bpcs); i++) {
++		if (bpcs[i] > max_bpc || (hdr && bpcs[i] < 10))
++			continue;
++
++		ret = msm_dp_panel_dsc_compute_config(dp->panel, mode, bpcs[i],
++						      is_edp, &state->dsc);
++		if (ret)
++			continue;
++
++		if (!msm_dp_utils_dsc_link_fits(mode->clock, mode->hdisplay,
++						state->dsc.slice_count,
++						state->dsc.bits_per_pixel,
++						link_info->rate, link_info->num_lanes,
++						!is_edp)) {
++			ret = -ENOSPC;
++			continue;
++		}
++
++		state->dsc_enabled = true;
++		state->fec_enabled = !is_edp;
++
++		drm_dbg_dp(dp->drm_dev,
++			   "DSC: %ux%u %u bpc, %u slices of %ux%u, DSC v1.%u\n",
++			   mode->hdisplay, mode->vdisplay, bpcs[i],
++			   state->dsc.slice_count, state->dsc.slice_width,
++			   state->dsc.slice_height, state->dsc.dsc_version_minor);
++
++		return 0;
++	}
++
++	return ret;
++}
++
+ int msm_dp_display_atomic_check(struct msm_dp *msm_dp_display,
+ 				struct msm_dp_bridge_state *state,
+ 				const struct drm_display_mode *mode,
+@@ -750,12 +830,17 @@ int msm_dp_display_atomic_check(struct msm_dp *msm_dp_display,
+ 	const struct drm_display_info *info = &conn_state->connector->display_info;
+ 	struct msm_dp_display_private *dp;
+ 	unsigned int clock = mode->clock;
++	unsigned int max_bpc = conn_state->max_requested_bpc ?: 8;
++	bool hdr;
+ 	int bpp, ret;
+ 
+ 	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 
+ 	guard(mutex)(&dp->plugged_lock);
+ 
++	state->dsc_enabled = false;
++	state->fec_enabled = false;
++
+ 	if (!dp->panel->link_caps_valid)
+ 		return -EINVAL;
+ 
+@@ -767,12 +852,21 @@ int msm_dp_display_atomic_check(struct msm_dp *msm_dp_display,
+ 	if (state->hdr_enabled && dp->panel->hw_revision < DP_HW_VERSION_1_0)
+ 		return -EINVAL;
+ 
+-	bpp = msm_dp_utils_select_bpp(info->bpc, conn_state->max_requested_bpc ?: 8,
++	hdr = state->hdr_enabled &&
++	      state->hdr_sdp.db[2] != HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
++
++	bpp = msm_dp_utils_select_bpp(info->bpc, max_bpc,
+ 				      clock, dp->panel->link_info.rate,
+ 				      dp->panel->link_info.num_lanes,
+-				      drm_mode_is_420_only(info, mode),
+-				      state->hdr_enabled && state->hdr_sdp.db[2] !=
+-				      HDMI_EOTF_TRADITIONAL_GAMMA_SDR);
++				      drm_mode_is_420_only(info, mode), hdr);
++
++	/*
++	 * Try compression when the link cannot carry the minimum bpp
++	 * uncompressed.
++	 */
++	if (bpp < 24 && !msm_dp_display_compute_dsc(dp, state, info, mode, max_bpc, hdr))
++		bpp = state->dsc.bits_per_component * 3;
++
+ 	if (bpp < 0)
+ 		return bpp;
+ 
+@@ -935,6 +1029,27 @@ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
+ 	return 0;
+ }
+ 
++static bool msm_dp_display_dsc_mode_valid(struct msm_dp_display_private *dp,
++					  const struct drm_display_info *info,
++					  const struct drm_display_mode *mode)
++{
++	const struct msm_dp_link_info *link_info = &dp->panel->link_info;
++	struct drm_dsc_config dsc;
++
++	if (!msm_dp_display_dsc_supported(dp, info, mode))
++		return false;
++
++	/* Every DSC sink supports 8 bpc input. */
++	if (msm_dp_panel_dsc_compute_config(dp->panel, mode, 8,
++					    dp->msm_dp_display.is_edp, &dsc))
++		return false;
++
++	return msm_dp_utils_dsc_link_fits(mode->clock, mode->hdisplay,
++					  dsc.slice_count, dsc.bits_per_pixel,
++					  link_info->rate, link_info->num_lanes,
++					  !dp->msm_dp_display.is_edp);
++}
++
+ /**
+  * msm_dp_display_mode_valid - callback to determine if specified mode is valid
+  * @dp: Pointer to dp display structure
+@@ -960,6 +1075,7 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
+ 	}
+ 
+ 	msm_dp_display = container_of(dp, struct msm_dp_display_private, msm_dp_display);
++	guard(mutex)(&msm_dp_display->plugged_lock);
+ 	link_info = &msm_dp_display->panel->link_info;
+ 
+ 	is_yuv_420 = drm_mode_is_420_only(&dp->connector->display_info, mode);
+@@ -989,7 +1105,8 @@ enum drm_mode_status msm_dp_display_mode_valid(struct msm_dp *dp,
+ 	mode_rate_khz = link_pclk_khz * mode_bpp;
+ 	supported_rate_khz = link_info->num_lanes * link_info->rate * 8;
+ 
+-	if (mode_rate_khz > supported_rate_khz)
++	if (mode_rate_khz > supported_rate_khz &&
++	    !msm_dp_display_dsc_mode_valid(msm_dp_display, info, mode))
+ 		return MODE_BAD;
+ 
+ 	return MODE_OK;
+@@ -1724,7 +1841,8 @@ void msm_dp_display_debugfs_init(struct msm_dp *msm_dp_display, struct dentry *r
+ }
+ 
+ int msm_dp_modeset_init(struct msm_dp *msm_dp_display, struct drm_device *dev,
+-			struct drm_encoder *encoder, bool yuv_supported)
++			struct drm_encoder *encoder, bool yuv_supported,
++			unsigned int dsc_max_width)
+ {
+ 	struct msm_dp_display_private *msm_dp_priv;
+ 	int ret;
+@@ -1732,6 +1850,7 @@ int msm_dp_modeset_init(struct msm_dp *msm_dp_display, struct drm_device *dev,
+ 	msm_dp_display->drm_dev = dev;
+ 
+ 	msm_dp_priv = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++	msm_dp_priv->dsc_max_width = dsc_max_width;
+ 
+ 	ret = msm_dp_bridge_init(msm_dp_display, dev, encoder, yuv_supported);
+ 	if (ret) {
+diff --git a/drivers/gpu/drm/msm/dp/dp_drm.c b/drivers/gpu/drm/msm/dp/dp_drm.c
+index da17e3a40594bd534eb48c0e138ba59a5c835e1b..1d6313db559e97e3bf1b26e096395c8c6d1d8481 100644
+--- a/drivers/gpu/drm/msm/dp/dp_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_drm.c
+@@ -157,21 +157,26 @@ static int msm_dp_bridge_atomic_check(struct drm_bridge *bridge,
+ 				      struct drm_crtc_state *crtc_state,
+ 				      struct drm_connector_state *conn_state)
+ {
++	struct msm_dp_bridge_state *state = to_dp_bridge_state(bridge_state);
++	struct drm_bridge_state *old_bridge_state;
+ 	struct drm_connector_state *old_conn_state;
++	bool old_dsc_enabled;
+ 	int ret;
+ 
+ 	if (!conn_state->crtc)
+ 		return 0;
+ 
+ 	ret = msm_dp_display_atomic_check(to_dp_bridge(bridge)->msm_dp_display,
+-					  to_dp_bridge_state(bridge_state),
+-					  &crtc_state->adjusted_mode, conn_state);
++					  state, &crtc_state->adjusted_mode, conn_state);
+ 	if (ret)
+ 		return ret;
+ 
+ 	old_conn_state = drm_atomic_get_old_connector_state(conn_state->state,
+ 							    conn_state->connector);
+-	if (msm_dp_utils_needs_modeset(old_conn_state, conn_state))
++	old_bridge_state = drm_atomic_get_old_bridge_state(conn_state->state, bridge);
++	old_dsc_enabled = old_bridge_state && to_dp_bridge_state(old_bridge_state)->dsc_enabled;
++	if (msm_dp_utils_needs_modeset(old_conn_state, conn_state) ||
++	    old_dsc_enabled != state->dsc_enabled)
+ 		crtc_state->mode_changed = true;
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.c b/drivers/gpu/drm/msm/dp/dp_panel.c
+index 66ada6d8f61d078609a1c71d257f4678b7a834ea..5f6038ff11bccb2b0737f46b1359366ee90d8320 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.c
++++ b/drivers/gpu/drm/msm/dp/dp_panel.c
+@@ -8,6 +8,7 @@
+ #include "dp_utils.h"
+ #include "msm_dsc_helper.h"
+ 
++#include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_of.h>
+@@ -622,6 +623,125 @@ void msm_dp_panel_tpg_config(struct msm_dp_panel *msm_dp_panel, bool enable)
+ 	msm_dp_panel_tpg_enable(msm_dp_panel, &panel->msm_dp_panel.msm_dp_mode.drm_mode);
+ }
+ 
++/**
++ * msm_dp_panel_dsc_compute_config() - compute the DSC configuration of a mode
++ * @msm_dp_panel: the panel driving the stream
++ * @mode: the mode to compress
++ * @bpc: the uncompressed component depth
++ * @is_edp: whether the sink is an eDP panel
++ * @dsc: the DSC configuration to fill
++ *
++ * Compute the configuration used to compress @mode to MSM_DP_DSC_BPP_X16,
++ * according to the capabilities of the sink. This does not check whether
++ * the compressed stream fits the link.
++ *
++ * Returns: 0 on success, or a negative error code if the sink cannot
++ * decompress the stream.
++ */
++int msm_dp_panel_dsc_compute_config(struct msm_dp_panel *msm_dp_panel,
++				    const struct drm_display_mode *mode,
++				    unsigned int bpc, bool is_edp,
++				    struct drm_dsc_config *dsc)
++{
++	/*
++	 * The compressed stream is split between two DSC encoders in the DPU,
++	 * and the DP controller supports up to four slices per line.
++	 */
++	static const unsigned int slice_counts[] = { 2, 4 };
++	static const unsigned int slice_heights[] = { 108, 16, 12, 15, 8 };
++	const u8 *dsc_dpcd = msm_dp_panel->dsc_dpcd;
++	unsigned int major, minor, max_slice_width, throughput, i;
++	u8 rev, input_bpcs[3];
++	int num_bpcs, max_bpp_x16, ret;
++
++	if (!drm_dp_sink_supports_dsc(dsc_dpcd) ||
++	    !drm_dp_dsc_sink_supports_format(dsc_dpcd, DP_DSC_RGB))
++		return -EOPNOTSUPP;
++
++	rev = dsc_dpcd[DP_DSC_REV - DP_DSC_SUPPORT];
++	major = (rev & DP_DSC_MAJOR_MASK) >> DP_DSC_MAJOR_SHIFT;
++	minor = (rev & DP_DSC_MINOR_MASK) >> DP_DSC_MINOR_SHIFT;
++	if (major != 1 || minor < 1)
++		return -EOPNOTSUPP;
++
++	num_bpcs = drm_dp_dsc_sink_supported_input_bpcs(dsc_dpcd, input_bpcs);
++	for (i = 0; i < num_bpcs; i++) {
++		if (input_bpcs[i] == bpc)
++			break;
++	}
++	if (i == num_bpcs)
++		return -EOPNOTSUPP;
++
++	/* eDP sinks may limit the compressed bpp. */
++	if (is_edp) {
++		max_bpp_x16 = drm_edp_dsc_sink_output_bpp(dsc_dpcd);
++		if (max_bpp_x16 && max_bpp_x16 < MSM_DP_DSC_BPP_X16)
++			return -EOPNOTSUPP;
++	}
++
++	memset(dsc, 0, sizeof(*dsc));
++
++	dsc->dsc_version_major = 1;
++	dsc->dsc_version_minor = min(minor, 2U);
++	dsc->pic_width = mode->hdisplay;
++	dsc->pic_height = mode->vdisplay;
++	dsc->bits_per_component = bpc;
++	dsc->bits_per_pixel = MSM_DP_DSC_BPP_X16;
++	dsc->convert_rgb = true;
++	dsc->block_pred_enable =
++		dsc_dpcd[DP_DSC_BLK_PREDICTION_SUPPORT - DP_DSC_SUPPORT] &
++		DP_DSC_BLK_PREDICTION_IS_SUPPORTED;
++
++	max_slice_width = drm_dp_dsc_sink_max_slice_width(dsc_dpcd);
++	throughput = drm_dp_dsc_sink_max_slice_throughput(dsc_dpcd, mode->clock,
++							  true);
++
++	for (i = 0; i < ARRAY_SIZE(slice_counts); i++) {
++		unsigned int count = slice_counts[i];
++
++		if (!(drm_dp_dsc_sink_slice_count_mask(dsc_dpcd, is_edp) &
++		      drm_dp_dsc_slice_count_to_mask(count)))
++			continue;
++
++		if (mode->hdisplay % count ||
++		    mode->hdisplay / count > max_slice_width ||
++		    DIV_ROUND_UP(mode->clock, count) > throughput)
++			continue;
++
++		dsc->slice_count = count;
++		dsc->slice_width = mode->hdisplay / count;
++		break;
++	}
++
++	if (!dsc->slice_count)
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(slice_heights); i++) {
++		if (!(mode->vdisplay % slice_heights[i])) {
++			dsc->slice_height = slice_heights[i];
++			break;
++		}
++	}
++
++	if (!dsc->slice_height)
++		return -EINVAL;
++
++	drm_dsc_set_const_params(dsc);
++	drm_dsc_set_rc_buf_thresh(dsc);
++
++	ret = drm_dsc_setup_rc_params(dsc, dsc->dsc_version_minor == 1 ?
++				      DRM_DSC_1_1_PRE_SCR : DRM_DSC_1_2_444);
++	if (ret)
++		return ret;
++
++	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);
++	dsc->line_buf_depth = bpc + 1;
++	if (dsc->line_buf_depth > drm_dp_dsc_sink_line_buf_depth(dsc_dpcd))
++		return -EOPNOTSUPP;
++
++	return drm_dsc_compute_rc_parameters(dsc);
++}
++
+ static void msm_dp_panel_write_pps(struct msm_dp_panel_private *panel,
+ 				   const struct drm_dsc_config *dsc)
+ {
+diff --git a/drivers/gpu/drm/msm/dp/dp_panel.h b/drivers/gpu/drm/msm/dp/dp_panel.h
+index 612ff3afd9f11ea15164fd1f7c704f7ed6b0c3a8..42525b4d25939a40c36bfe69377914a9448fd5a9 100644
+--- a/drivers/gpu/drm/msm/dp/dp_panel.h
++++ b/drivers/gpu/drm/msm/dp/dp_panel.h
+@@ -77,6 +77,13 @@ void msm_dp_panel_handle_sink_request(struct msm_dp_panel *msm_dp_panel,
+ 				      const struct drm_edid *drm_edid);
+ void msm_dp_panel_tpg_config(struct msm_dp_panel *msm_dp_panel, bool enable);
+ 
++/* DSC is always used with a compressed rate of 8 bpp */
++#define MSM_DP_DSC_BPP_X16	(8 << 4)
++
++int msm_dp_panel_dsc_compute_config(struct msm_dp_panel *msm_dp_panel,
++				    const struct drm_display_mode *mode,
++				    unsigned int bpc, bool is_edp,
++				    struct drm_dsc_config *dsc);
+ void msm_dp_panel_config_dsc(struct msm_dp_panel *msm_dp_panel, bool wide_bus_en);
+ 
+ void msm_dp_panel_enable_vsc_sdp(struct msm_dp_panel *msm_dp_panel, const struct dp_sdp *vsc_sdp);
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index cc8214d0f1576c82d94ae5f5bbc18ace179ac76a..b184bc7bdf751cd3137b4fbd151bff9414416433 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -352,7 +352,8 @@ struct msm_dp;
+ int __init msm_dp_register(void);
+ void __exit msm_dp_unregister(void);
+ int msm_dp_modeset_init(struct msm_dp *dp_display, struct drm_device *dev,
+-			 struct drm_encoder *encoder, bool yuv_supported);
++			 struct drm_encoder *encoder, bool yuv_supported,
++			 unsigned int dsc_max_width);
+ void msm_dp_snapshot(struct msm_disp_state *disp_state, struct msm_dp *dp_display);
+ bool msm_dp_needs_periph_flush(const struct msm_dp *dp_display,
+ 			       const struct drm_display_mode *mode);
+@@ -371,7 +372,8 @@ static inline void __exit msm_dp_unregister(void)
+ static inline int msm_dp_modeset_init(struct msm_dp *dp_display,
+ 				       struct drm_device *dev,
+ 				       struct drm_encoder *encoder,
+-				       bool yuv_supported)
++				       bool yuv_supported,
++				       unsigned int dsc_max_width)
+ {
+ 	return -EINVAL;
+ }

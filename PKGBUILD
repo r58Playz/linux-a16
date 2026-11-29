@@ -1,0 +1,144 @@
+pkgname=linux-a16
+pkgver=7.4rc4
+pkgrel=17
+pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
+arch=(aarch64)
+url=https://github.com/linux-msm/laptops-kernel
+license=(GPL-2.0-only)
+depends=(kmod mkinitcpio)
+makedepends=(bc bison clang flex libelf openssl pahole rust rust-bindgen rust-src zstd)
+provides=(KSMBD-MODULE NTSYNC-MODULE VIRTUALBOX-GUEST-MODULES WIREGUARD-MODULE)
+options=(!strip !debug)
+
+_commit=65d7ef8be6529b14253ced140462110e07797333
+_dtb=qcom/glymur-asus-zenbook-a16-ux3607oa.dtb
+_patches=(
+  dts-a16-wlan-aspm-no-l1.patch
+  ath12k-pcie-aspm.patch
+  arch-topology-boost-capacity.patch
+  cpufreq-boost-limit.patch
+  hdr-01-drm-atomic-handle-max-bpc-before-state-allocation.patch
+  hdr-02-drm-connector-drop-early-state-allocation-for-max-bpc.patch
+  hdr-03-drm-bridge-connector-attach-max-bpc-for-non-hdmi-bridges.patch
+  hdr-04-drm-msm-dp-accept-const-sdp-header.patch
+  hdr-05-drm-msm-dp-support-multiple-generic-sdp-slots.patch
+  hdr-06-drm-msm-dp-keep-runtime-pm-outside-connection-lock.patch
+  hdr-07-drm-msm-dp-serialize-stream-operations-with-hpd.patch
+  hdr-08-drm-msm-dp-track-phy-power-ownership.patch
+  hdr-09-drm-msm-dp-unwind-failed-stream-enable.patch
+  hdr-10-drm-msm-dp-report-stream-failures-through-link-status.patch
+  hdr-11-drm-msm-dp-cache-edp-link-caps.patch
+  hdr-12-drm-msm-dp-rebuild-edp-stream-on-modesets-leaving-self-refresh.patch
+  hdr-13-drm-msm-dp-track-output-bit-depth-in-bridge-state.patch
+  hdr-14-drm-msm-dp-clear-stale-msa-colorimetry-bits.patch
+  hdr-15-drm-msm-dp-flush-vsc-updates-when-leaving-yuv420.patch
+  hdr-16-drm-msm-dp-disable-psr-for-yuv420.patch
+  hdr-17-drm-msm-dp-track-vsc-packets-in-bridge-state.patch
+  hdr-18-drm-msm-dp-signal-bt2020-rgb.patch
+  hdr-19-drm-msm-dp-serialize-video-test-state-changes.patch
+  hdr-20-drm-msm-dp-add-static-hdr-metadata.patch
+  dsc-01-drm-msm-dp-pass-data-size-to-sdp-parity-helper.patch
+  dsc-02-drm-msm-dp-read-sink-dsc-and-fec-capabilities.patch
+  dsc-03-drm-msm-dp-add-forward-error-correction.patch
+  dsc-04-drm-msm-dp-program-display-stream-compression.patch
+  dsc-05-drm-msm-dpu-support-dsc-on-displayport.patch
+  dsc-06-drm-msm-dp-enable-dsc-for-sst-streams.patch
+  dsc-07-drm-msm-dpu-clear-released-dsc-blocks.patch
+  qcom-pmic-glink-optional-pdr.patch
+  rtc-qcom-pmic-gio.patch
+  asus-glymur-ec-a16-fan-pwm.patch
+  hid-asus-zenbook-a16-keyboard-fn-lock.patch
+)
+source=(
+  "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
+  a16.config
+  arch-arm64.config
+  a16-initramfs.conf
+  "${_patches[@]}"
+)
+sha256sums=(
+  bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
+  149ae9795547fc72cc5a9259d8dd73e028c67e15836589247ec064a844aeea9f
+  79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
+  613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
+  f858bd94bb2a10b9e54aa56ef9d08731e133ded6e26e609e1d0197726e15f788
+  23787ed6778707c11aef3e08e8b45b3c6b694dbfd7ef4de325c0eb4a29842762
+  790183926d1c0c9772c3ada95a3f3470743e5a40c9888e4464386bf4b7def6fe
+  17a297b0cb0a8c6e703ed5bda26d6bc42393ae316b5de7eae150d33969e7e9b0
+  e6fda27c14ac07964ed77db29f688f6f9267dae0bb6025c332e136a3fd02f896
+  a08f80d171130d32d1433eb2e939d95be1cec8f62c89ac4913ce8f2959535204
+  1203c8dfb1f0277a6d66020012c3bcf29ffb3d6751aca5a94b95f2e6b0bc9e92
+  07198780a1edbfbaf12cea805cb33907204cac26fb68cbfaeec8e9cc00a5c999
+  1cfbd9490826d4d2251a9bcac2e512040c8b242580b0d9fc39bfcb17becb1a73
+  c522f63240a593afb5226b4e93fb37b85d3ea2efd3f830731f8afea4fdfbb3ec
+  5d15f47632ec2aad1b27280c2ceeacc4e5ab3103f8a5c724773f6cb3a35c2555
+  8624af658704ef141aac70f640662ff561a928c41ffc3718b96dd3c481ae34c2
+  046c684aa77a2ad0483efdbe57e063a0c81e69c25bf834c5d442a352ec1c0000
+  75677b89c4e39534c8f989221ba260c073f057407c713dd4dfe34c617d233f85
+  7e46b0f165b0ef4e1ed1fb64173896202b1433412a8bad5ea1ae7d3beb488903
+  2fc875d15f843d98ec9173d5628dd51fc7bb1af72896f5f1d1b2d06e7c831637
+  08244b0da0f8f3fed5eeeead5ec37070027eeb2fe2ea2e0eeb624b841e7adca6
+  6b96b98cceeb530f33c44d6485144dfaa8a7a49338d44946380cea6a57566834
+  c32ff2dfb1379fa3f1e4a6daaa736db3c3d5b258213cdd22def38e5839abcc75
+  d6a4a90fe6105a4c9bd04545e96f1cdec8a2ae1a81acfbec2e009817bfca5ed9
+  8ddeddd48ec2baef6aa38fcea239cc61008637826203c71b2b8cc1b635435a33
+  2787175d162468d7a9ef21862d712c1285595b77df217db8dc0d748fbd3d811b
+  fb6e88873f99eda66fda11eb13beb232178ab5a53f01f0c639c5d303e2c83e85
+  013dd7c34988204ac41e146d9ecf1b36448674fabfd9813a03e633522cb4cdd3
+  397b114fb5ed16eef297a890a9589b4e7e2257f81e98609e8e37272f913371cf
+  c6390c4d6f4e9f5a1e5ab12301372ccd4e58d5dd0c9fa11bcee2bd8ecc3ca99d
+  a059375ee04d9846138e5f9d7b725d33c0ced3dde47788ed43a4d5ffc94f4af9
+  cf5cd7794800a326113281590332900d35b4afef3d8716573145a8e553829fe8
+  d08ab606c0fcf79ea5dd88101a363a14207de0cd605256ae99cc1490f7f29554
+  684a12c454b6ae2cfddce20ae955a4a819e72f4e19c1ef328302a826ffc53e95
+  36d662567012d1c9541f8d4e62740f8cbc59b603ddfa22385f77941171c7e510
+  8775011b7d54b85aac9d91168d95c209856957d42315a6e7e9d829e27eb3ce40
+  2a200ad4f491d4d578967a7821aeb19602a2dcff2f78d53f27780ca43f28ca86
+  c90f8b8fd4db7031f3bdb73b1229af2815c7f3ee3f48f888c3ee3fd7ea551a4f
+  7091fc369349aa97bba8d758577c1891f46ce1618c559ed81cfeb6509da19826
+)
+
+prepare() {
+  cd "laptops-kernel-${_commit}"
+  local change
+  for change in "${_patches[@]}"; do
+    patch -Np1 --fuzz=0 -i "$srcdir/$change" || return
+  done
+
+  make ARCH=arm64 defconfig laptops.config
+  # Retain settings the Qualcomm baseline already enables, including built-in
+  # boot drivers. Add the stock Arch drivers and features that are missing.
+  awk -F= '
+    NR == FNR { if (/^CONFIG_.*=[ym]$/) enabled[$1] = 1; next }
+    /^CONFIG_.*=[ym]$/ && $1 !~ /^CONFIG_ARCH_/ && !($1 in enabled)
+  ' .config "$srcdir/arch-arm64.config" > arch-additions.config
+  ARCH=arm64 scripts/kconfig/merge_config.sh -m .config arch-additions.config "$srcdir/a16.config"
+  make ARCH=arm64 olddefconfig
+
+  # These symbols back package dependencies and the advertised Arch features.
+  local option
+  for option in RUST DEBUG_INFO_BTF SMB_SERVER NTSYNC VBOXGUEST WIREGUARD; do
+    if ! grep -Eq "^CONFIG_${option}=[ym]$" .config; then
+      printf 'Arch kernel feature CONFIG_%s was disabled by Kconfig.\n' "$option" >&2
+      return 1
+    fi
+  done
+}
+
+build() {
+  cd "laptops-kernel-${_commit}"
+  make ARCH=arm64 LOCALVERSION= Image modules "$_dtb"
+}
+
+package() {
+  cd "laptops-kernel-${_commit}"
+  local release modules
+  release=$(make -s ARCH=arm64 LOCALVERSION= kernelrelease)
+  modules="$pkgdir/usr/lib/modules/$release"
+  install -Dm644 arch/arm64/boot/Image "$modules/vmlinuz"
+  install -Dm644 "arch/arm64/boot/dts/$_dtb" "$pkgdir/boot/dtbs/$_dtb"
+  install -Dm644 "$srcdir/a16-initramfs.conf" "$pkgdir/etc/mkinitcpio.conf.d/10-a16-hardware.conf"
+  printf '%s\n' "$pkgname" > "$modules/pkgbase"
+  make ARCH=arm64 LOCALVERSION= INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 modules_install
+  rm -f "$modules/build" "$modules/source"
+}
