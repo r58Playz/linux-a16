@@ -1,0 +1,54 @@
+From: Luke Macken <luke@phorex.org>
+Subject: [PATCH v2] soundwire: qcom: wait for the link to stop before gating the clock
+
+Give ClockStopNow time to take effect and, on controllers newer than
+v1.5.1, poll until the frame generator stops before gating hclk.
+Warn if the poll times out and continue suspending the controller.
+
+Link: https://lore.kernel.org/r/20261130195511.1713480-1-luke@phorex.org
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -940,6 +940,30 @@
+ 	return ret;
+ }
+ 
++static void swrm_wait_for_frame_gen_disabled(struct qcom_swrm_ctrl *ctrl)
++{
++	int retry = SWRM_LINK_STATUS_RETRY_CNT;
++	u32 comp_sts;
++
++	/*
++	 * Downstream only checks the link status from v1.6 on, where HCLK
++	 * and MCLK are decoupled.
++	 */
++	if (ctrl->version <= SWRM_VERSION_1_5_1)
++		return;
++
++	do {
++		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_FRAME_GEN_ENABLED],
++			       &comp_sts);
++		if (!(comp_sts & SWRM_FRM_GEN_ENABLED))
++			return;
++
++		usleep_range(500, 510);
++	} while (retry--);
++
++	dev_warn_ratelimited(ctrl->dev, "link failed to disconnect\n");
++}
++
+ static bool swrm_wait_for_frame_gen_enabled(struct qcom_swrm_ctrl *ctrl)
+ {
+ 	int retry = SWRM_LINK_STATUS_RETRY_CNT;
+@@ -2175,6 +2199,10 @@
+ 			dev_err(dev, "bus clock stop failed %d", ret);
+ 			return ret;
+ 		}
++
++		/* Let the link stop before its clock is gated */
++		usleep_range(100, 105);
++		swrm_wait_for_frame_gen_disabled(ctrl);
+ 	}
+ 
+ 	disable_irq(ctrl->irq);

@@ -16,6 +16,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - show full fan pwm
 - pmic optional pdr
 - RTC driver via GIO
+- fix audio randomly not working
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor

@@ -1,0 +1,29 @@
+From: Oleg Keri <okerixx@gmail.com>
+Subject: soundwire: qcom: disable the interrupt before gating the clock
+
+Drain and disable the controller IRQ before gating hclk so the IRQ thread
+cannot touch SoundWire registers as the clock stops. Re-enable the IRQ
+after bringing the clock back.
+
+Upstream commit: 6c067677192f054bbfa815caf04f536bb8dcdee2
+Link: https://patch.msgid.link/20261009082639.22662-1-okerixx@gmail.com
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -2085,6 +2085,7 @@
+ 	}
+ 
+ 	clk_prepare_enable(ctrl->hclk);
++	enable_irq(ctrl->irq);
+ 
+ 	if (ctrl->clock_stop_not_supported) {
+ 		reinit_completion(&ctrl->enumeration);
+@@ -2176,6 +2177,7 @@
+ 		}
+ 	}
+ 
++	disable_irq(ctrl->irq);
+ 	clk_disable_unprepare(ctrl->hclk);
+ 
+ 	usleep_range(300, 305);

@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=21
+pkgrel=22
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -49,6 +49,8 @@ _patches=(
   rtc-qcom-pmic-gio.patch
   asus-glymur-ec-a16-fan-pwm.patch
   hid-asus-zenbook-a16-keyboard-fn-lock.patch
+  soundwire-qcom-disable-interrupt-before-gating-clock.patch
+  soundwire-qcom-wait-for-link-stop-before-gating-clock.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -98,6 +100,8 @@ sha256sums=(
   2a200ad4f491d4d578967a7821aeb19602a2dcff2f78d53f27780ca43f28ca86
   c90f8b8fd4db7031f3bdb73b1229af2815c7f3ee3f48f888c3ee3fd7ea551a4f
   7091fc369349aa97bba8d758577c1891f46ce1618c559ed81cfeb6509da19826
+  f315d0e2985dc306821f7f2e63d13846bdce40d9a6f8831f93baf28f96af4973
+  90b1b8948aaf662361a154d629440adb5fae3b133524f39b26e4c4c68d1c4ad8
 )
 
 prepare() {
