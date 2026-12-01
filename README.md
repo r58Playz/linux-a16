@@ -9,8 +9,8 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - DRM panic (codex) - supports showing DRM panic while eDP is active including with HDR and DSC on (allocates panic fb early). to disable: `msm.dpu_panic=0`
 - 20-patch HDR series
 - 6-patch DSC on eDP series + fix for stale pointers
-- WLAN ASPM going through the PCIe subsytem
-- WLAN ASPM disable (otherwise wifi crashes the system after a couple minutes)
+- WLAN ASPM uses the PCIe subsystem, with L1 enabled and L1.1/L1.2 disabled
+- NVMe link ASPM is disabled on its own root port
 - Fn Lock support in hid-asus
 - cpufreq correct boost limit
 - show full fan pwm

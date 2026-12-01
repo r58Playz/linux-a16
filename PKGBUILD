@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=22
+pkgrel=23
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -13,7 +13,7 @@ options=(!strip !debug)
 _commit=65d7ef8be6529b14253ced140462110e07797333
 _dtb=qcom/glymur-asus-zenbook-a16-ux3607oa.dtb
 _patches=(
-  dts-a16-wlan-aspm-no-l1.patch
+  dts-a16-pcie-aspm.patch
   ath12k-pcie-aspm.patch
   arch-topology-boost-capacity.patch
   cpufreq-boost-limit.patch
@@ -64,7 +64,7 @@ sha256sums=(
   7302a2150d7babc08be890afdeb6f35b38078cd482b6400af9417de14b196987
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
-  f858bd94bb2a10b9e54aa56ef9d08731e133ded6e26e609e1d0197726e15f788
+  cb07640de43fc30e23dfcbb4299227cb1333c6d8f9f0088e2dae4816442672cd
   23787ed6778707c11aef3e08e8b45b3c6b694dbfd7ef4de325c0eb4a29842762
   790183926d1c0c9772c3ada95a3f3470743e5a40c9888e4464386bf4b7def6fe
   17a297b0cb0a8c6e703ed5bda26d6bc42393ae316b5de7eae150d33969e7e9b0
