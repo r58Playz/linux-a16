@@ -1,0 +1,1000 @@
+diff --git a/drivers/gpu/drm/msm/Kconfig b/drivers/gpu/drm/msm/Kconfig
+index e988e65..c498ac7 100644
+--- a/drivers/gpu/drm/msm/Kconfig
++++ b/drivers/gpu/drm/msm/Kconfig
+@@ -108,6 +108,7 @@ config DRM_MSM_DPU
+ 	select DRM_MSM_MDSS
+ 	select DRM_MSM_KMS
+ 	select DRM_DISPLAY_DSC_HELPER
++	select DRM_PANIC_HELPER if DRM_PANIC
+ 	default y
+ 	help
+ 	  Compile in support for the Display Processing Unit in
+diff --git a/drivers/gpu/drm/msm/Makefile b/drivers/gpu/drm/msm/Makefile
+index 1e24661..3dd5719 100644
+--- a/drivers/gpu/drm/msm/Makefile
++++ b/drivers/gpu/drm/msm/Makefile
+@@ -97,6 +97,7 @@ msm-display-$(CONFIG_DRM_MSM_DPU) += \
+ 	disp/dpu1/dpu_hw_vbif.o \
+ 	disp/dpu1/dpu_hw_wb.o \
+ 	disp/dpu1/dpu_kms.o \
++	disp/dpu1/dpu_panic.o \
+ 	disp/dpu1/dpu_plane.o \
+ 	disp/dpu1/dpu_rm.o \
+ 	disp/dpu1/dpu_vbif.o \
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index cc2c47d..b3d8fab 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -29,6 +29,7 @@
+ #include "dpu_hw_dspp.h"
+ #include "dpu_crtc.h"
+ #include "dpu_plane.h"
++#include "dpu_panic.h"
+ #include "dpu_encoder.h"
+ #include "dpu_vbif.h"
+ #include "dpu_core_perf.h"
+@@ -995,6 +996,8 @@ static void dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 		dpu_plane_flush(plane);
+ 	}
+ 
++	dpu_panic_stage(to_dpu_kms(priv->kms), crtc);
++
+ 	/* Kickoff will be scheduled by outer layer */
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 294c119..9b1a02d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -32,6 +32,7 @@
+ #include "dpu_formats.h"
+ #include "dpu_encoder_phys.h"
+ #include "dpu_crtc.h"
++#include "dpu_panic.h"
+ #include "dpu_trace.h"
+ #include "dpu_core_irq.h"
+ #include "disp/msm_disp_snapshot.h"
+@@ -1684,6 +1685,7 @@ static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
+ 		ctl->ops.update_pending_flush(ctl, extra_flush_bits);
+ 
+ 	ctl->ops.trigger_flush(ctl);
++	dpu_panic_submit(phys);
+ 
+ 	if (ctl->ops.get_pending_flush)
+ 		ret = ctl->ops.get_pending_flush(ctl);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
+index e8729fe..09a1463 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
+@@ -187,96 +187,87 @@ static inline void dpu_hw_ctl_trigger_flush(struct dpu_hw_ctl *ctx)
+ 	DPU_REG_WRITE(&ctx->hw, CTL_FLUSH, ctx->pending_flush_mask);
+ }
+ 
+-static void dpu_hw_ctl_update_pending_flush_sspp(struct dpu_hw_ctl *ctx,
+-	enum dpu_sspp sspp)
++u32 dpu_hw_ctl_sspp_flush_mask(enum dpu_sspp sspp)
+ {
+ 	switch (sspp) {
+ 	case SSPP_VIG0:
+-		ctx->pending_flush_mask |=  BIT(0);
+-		break;
++		return BIT(0);
+ 	case SSPP_VIG1:
+-		ctx->pending_flush_mask |= BIT(1);
+-		break;
++		return BIT(1);
+ 	case SSPP_VIG2:
+-		ctx->pending_flush_mask |= BIT(2);
+-		break;
++		return BIT(2);
+ 	case SSPP_VIG3:
+-		ctx->pending_flush_mask |= BIT(18);
+-		break;
++		return BIT(18);
+ 	case SSPP_RGB0:
+-		ctx->pending_flush_mask |= BIT(3);
+-		break;
++		return BIT(3);
+ 	case SSPP_RGB1:
+-		ctx->pending_flush_mask |= BIT(4);
+-		break;
++		return BIT(4);
+ 	case SSPP_RGB2:
+-		ctx->pending_flush_mask |= BIT(5);
+-		break;
++		return BIT(5);
+ 	case SSPP_RGB3:
+-		ctx->pending_flush_mask |= BIT(19);
+-		break;
++		return BIT(19);
+ 	case SSPP_DMA0:
+-		ctx->pending_flush_mask |= BIT(11);
+-		break;
++		return BIT(11);
+ 	case SSPP_DMA1:
+-		ctx->pending_flush_mask |= BIT(12);
+-		break;
++		return BIT(12);
+ 	case SSPP_DMA2:
+-		ctx->pending_flush_mask |= BIT(24);
+-		break;
++		return BIT(24);
+ 	case SSPP_DMA3:
+-		ctx->pending_flush_mask |= BIT(25);
+-		break;
++		return BIT(25);
+ 	case SSPP_DMA4:
+-		ctx->pending_flush_mask |= BIT(13);
+-		break;
++		return BIT(13);
+ 	case SSPP_DMA5:
+-		ctx->pending_flush_mask |= BIT(14);
+-		break;
++		return BIT(14);
+ 	case SSPP_CURSOR0:
+-		ctx->pending_flush_mask |= BIT(22);
+-		break;
++		return BIT(22);
+ 	case SSPP_CURSOR1:
+-		ctx->pending_flush_mask |= BIT(23);
+-		break;
++		return BIT(23);
+ 	default:
+-		break;
++		return 0;
+ 	}
+ }
+ 
+-static void dpu_hw_ctl_update_pending_flush_mixer(struct dpu_hw_ctl *ctx,
+-	enum dpu_lm lm)
++static void dpu_hw_ctl_update_pending_flush_sspp(struct dpu_hw_ctl *ctx,
++						 enum dpu_sspp sspp)
++{
++	ctx->pending_flush_mask |= dpu_hw_ctl_sspp_flush_mask(sspp);
++}
++
++void dpu_hw_ctl_flush_panic(struct dpu_hw_ctl *ctx, u32 mask)
++{
++	/* Order framebuffer stores and display register writes before the latch. */
++	wmb();
++	DPU_REG_WRITE(&ctx->hw, CTL_FLUSH, mask);
++}
++
++u32 dpu_hw_ctl_mixer_flush_mask(enum dpu_lm lm)
+ {
+ 	switch (lm) {
+ 	case LM_0:
+-		ctx->pending_flush_mask |= BIT(6);
+-		break;
++		return BIT(6) | CTL_FLUSH_MASK_CTL;
+ 	case LM_1:
+-		ctx->pending_flush_mask |= BIT(7);
+-		break;
++		return BIT(7) | CTL_FLUSH_MASK_CTL;
+ 	case LM_2:
+-		ctx->pending_flush_mask |= BIT(8);
+-		break;
++		return BIT(8) | CTL_FLUSH_MASK_CTL;
+ 	case LM_3:
+-		ctx->pending_flush_mask |= BIT(9);
+-		break;
++		return BIT(9) | CTL_FLUSH_MASK_CTL;
+ 	case LM_4:
+-		ctx->pending_flush_mask |= BIT(10);
+-		break;
++		return BIT(10) | CTL_FLUSH_MASK_CTL;
+ 	case LM_5:
+-		ctx->pending_flush_mask |= BIT(20);
+-		break;
++		return BIT(20) | CTL_FLUSH_MASK_CTL;
+ 	case LM_6:
+-		ctx->pending_flush_mask |= BIT(21);
+-		break;
++		return BIT(21) | CTL_FLUSH_MASK_CTL;
+ 	case LM_7:
+-		ctx->pending_flush_mask |= BIT(27);
+-		break;
++		return BIT(27) | CTL_FLUSH_MASK_CTL;
+ 	default:
+-		break;
++		return 0;
+ 	}
++}
+ 
+-	ctx->pending_flush_mask |= CTL_FLUSH_MASK_CTL;
++static void dpu_hw_ctl_update_pending_flush_mixer(struct dpu_hw_ctl *ctx,
++						 enum dpu_lm lm)
++{
++	ctx->pending_flush_mask |= dpu_hw_ctl_mixer_flush_mask(lm) | CTL_FLUSH_MASK_CTL;
+ }
+ 
+ static void dpu_hw_ctl_update_pending_flush_intf(struct dpu_hw_ctl *ctx,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
+index e535bf0..66868b8 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
+@@ -351,6 +351,10 @@ static inline struct dpu_hw_ctl *to_dpu_hw_ctl(struct dpu_hw_blk *hw)
+ 	return container_of(hw, struct dpu_hw_ctl, base);
+ }
+ 
++u32 dpu_hw_ctl_sspp_flush_mask(enum dpu_sspp sspp);
++u32 dpu_hw_ctl_mixer_flush_mask(enum dpu_lm lm);
++void dpu_hw_ctl_flush_panic(struct dpu_hw_ctl *ctx, u32 mask);
++
+ struct dpu_hw_ctl *dpu_hw_ctl_init(struct drm_device *dev,
+ 				   const struct dpu_ctl_cfg *cfg,
+ 				   void __iomem *addr,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 924c576..a20bb58 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -26,6 +26,7 @@
+ #include "msm_mmu.h"
+ #include "msm_gem.h"
+ #include "disp/msm_disp_snapshot.h"
++#include "dp/dp_display.h"
+ 
+ #include "dpu_core_irq.h"
+ #include "dpu_crtc.h"
+@@ -33,6 +34,7 @@
+ #include "dpu_formats.h"
+ #include "dpu_hw_vbif.h"
+ #include "dpu_kms.h"
++#include "dpu_panic.h"
+ #include "dpu_plane.h"
+ #include "dpu_vbif.h"
+ #include "dpu_writeback.h"
+@@ -465,6 +467,23 @@ static int dpu_kms_check_mode_changed(struct msm_kms *kms, struct drm_atomic_com
+ 	return 0;
+ }
+ 
++static void dpu_kms_prepare_commit(struct msm_kms *kms, struct drm_atomic_commit *state)
++{
++	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
++	struct drm_crtc_state *crtc_state;
++	struct drm_crtc *crtc;
++	unsigned int crtc_mask = 0;
++	int i;
++
++	if (!dpu_kms->panic)
++		return;
++
++	for_each_new_crtc_in_state(state, crtc, crtc_state, i)
++		crtc_mask |= drm_crtc_mask(crtc);
++
++	dpu_panic_invalidate(dpu_kms, crtc_mask);
++}
++
+ static void dpu_kms_flush_commit(struct msm_kms *kms, unsigned crtc_mask)
+ {
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+@@ -694,6 +713,8 @@ static int _dpu_kms_initialize_displayport(struct drm_device *dev,
+ 			DPU_ERROR("modeset_init failed for DP, rc = %d\n", rc);
+ 			return rc;
+ 		}
++		if (priv->kms->dp[i]->is_edp)
++			dpu_panic_set_encoder(dpu_kms, encoder);
+ 	}
+ 
+ 	return 0;
+@@ -907,6 +928,7 @@ static void _dpu_kms_hw_destroy(struct dpu_kms *dpu_kms)
+ 	dpu_kms->hw_intr = NULL;
+ 
+ 	/* safe to call these more than once during shutdown */
++	dpu_panic_fini(dpu_kms);
+ 	_dpu_kms_mmu_destroy(dpu_kms);
+ 
+ 	dpu_kms->hw_vbif = NULL;
+@@ -1090,6 +1112,7 @@ static const struct msm_kms_funcs kms_funcs = {
+ 	.irq             = dpu_core_irq,
+ 	.enable_commit   = dpu_kms_enable_commit,
+ 	.disable_commit  = dpu_kms_disable_commit,
++	.prepare_commit  = dpu_kms_prepare_commit,
+ 	.check_mode_changed = dpu_kms_check_mode_changed,
+ 	.flush_commit    = dpu_kms_flush_commit,
+ 	.wait_flush      = dpu_kms_wait_flush,
+@@ -1287,6 +1310,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 	 * _dpu_kms_drm_obj_init should create the DRM related objects
+ 	 * i.e. CRTCs, planes, encoders, connectors and so forth
+ 	 */
++	dpu_panic_init(dpu_kms);
+ 	rc = _dpu_kms_drm_obj_init(dpu_kms);
+ 	if (rc) {
+ 		DPU_ERROR("modeset init failed: %d\n", rc);
+@@ -1453,6 +1477,7 @@ static int __maybe_unused dpu_runtime_suspend(struct device *dev)
+ 	struct msm_drm_private *priv = msm_drm_get_priv(dev);
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(priv->kms);
+ 
++	dpu_panic_invalidate(dpu_kms, ~0U);
+ 	clk_bulk_disable_unprepare(dpu_kms->num_clocks, dpu_kms->clocks);
+ 
+ 	for (i = 0; i < dpu_kms->num_paths; i++)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+index e39831a..efe3314 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+@@ -56,9 +56,12 @@
+ 
+ extern bool dpu_use_virtual_planes;
+ 
++struct dpu_panic;
++
+ struct dpu_kms {
+ 	struct msm_kms base;
+ 	struct drm_device *dev;
++	struct dpu_panic *panic;
+ 	const struct dpu_mdss_cfg *catalog;
+ 	const struct qcom_ubwc_cfg_data *mdss;
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c
+new file mode 100644
+index 0000000..f42b145
+--- /dev/null
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c
+@@ -0,0 +1,483 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/iopoll.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
++#include <linux/spinlock.h>
++
++#include <drm/drm_atomic.h>
++#include <drm/drm_blend.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_managed.h>
++#include <drm/drm_panic.h>
++#include <drm/drm_panic_helper.h>
++
++#include "dpu_crtc.h"
++#include "dpu_encoder_phys.h"
++#include "dpu_hw_intf.h"
++#include "dpu_hw_lm.h"
++#include "dpu_panic.h"
++#include "dpu_plane.h"
++
++#define A16_PANIC_WIDTH		2880
++#define A16_PANIC_HEIGHT	1800
++#define A16_PANIC_PITCH		(A16_PANIC_WIDTH * 4)
++#define A16_PANIC_SIZE		(A16_PANIC_PITCH * A16_PANIC_HEIGHT)
++/* Allow a submitted update to latch across one 60 Hz refresh. */
++#define A16_PANIC_FLUSH_TIMEOUT_US	20000
++
++static bool dpu_panic_enabled = true;
++module_param_named(dpu_panic, dpu_panic_enabled, bool, 0444);
++MODULE_PARM_DESC(dpu_panic, "Enable the Zenbook A16 DPU panic screen");
++
++struct dpu_panic_state {
++	struct drm_plane *plane;
++	struct drm_crtc *crtc;
++	struct dpu_sw_pipe pipes[PIPES_PER_PLANE];
++	struct dpu_sw_pipe_cfg pipe_cfg[PIPES_PER_PLANE];
++	struct dpu_hw_qos_cfg qos[PIPES_PER_PLANE];
++	struct dpu_hw_mixer *mixers[CRTC_DUAL_MIXERS];
++	unsigned int num_mixers;
++	unsigned int num_pipes;
++	u32 width;
++	u32 height;
++	const struct drm_format_info *format;
++	const struct msm_format *linear_format;
++	struct dpu_hw_ctl *ctl;
++	struct dpu_hw_intf *intf; /* Set only after the candidate is submitted. */
++	u32 flush_mask;
++};
++
++struct dpu_panic {
++	struct drm_gem_object *bo;
++	struct dpu_hw_fmt_layout layout;
++	void *vaddr;
++	struct drm_encoder *encoder;
++	struct drm_plane_funcs plane_funcs;
++
++	/* The panic callback must never wait for an interrupted commit. */
++	raw_spinlock_t lock;
++	struct dpu_panic_state state;
++};
++
++static struct dpu_kms *dpu_panic_plane_kms(struct drm_plane *plane)
++{
++	struct msm_drm_private *priv = plane->dev->dev_private;
++
++	return to_dpu_kms(priv->kms);
++}
++
++void dpu_panic_init(struct dpu_kms *kms)
++{
++	struct dpu_panic *panic;
++	struct drm_gem_object *bo;
++	void *vaddr;
++	u64 iova;
++	int ret;
++
++	if (!IS_ENABLED(CONFIG_DRM_PANIC) || !dpu_panic_enabled ||
++	    !of_machine_is_compatible("asus,zenbook-a16-ux3607oa"))
++		return;
++
++	panic = drmm_kzalloc(kms->dev, sizeof(*panic), GFP_KERNEL);
++	if (!panic) {
++		ret = -ENOMEM;
++		goto warn;
++	}
++
++	bo = msm_gem_new(kms->dev, PAGE_ALIGN(A16_PANIC_SIZE),
++			 MSM_BO_SCANOUT | MSM_BO_WC, NULL);
++	if (IS_ERR(bo)) {
++		ret = PTR_ERR(bo);
++		goto warn;
++	}
++
++	ret = msm_gem_get_and_pin_iova(bo, kms->base.vm, &iova);
++	if (ret)
++		goto put_bo;
++
++	if (upper_32_bits(iova + A16_PANIC_SIZE - 1)) {
++		ret = -ERANGE;
++		goto unpin;
++	}
++
++	vaddr = msm_gem_get_vaddr(bo);
++	if (IS_ERR(vaddr)) {
++		ret = PTR_ERR(vaddr);
++		goto unpin;
++	}
++
++	raw_spin_lock_init(&panic->lock);
++	panic->bo = bo;
++	panic->vaddr = vaddr;
++	panic->layout = (struct dpu_hw_fmt_layout) {
++		.num_planes = 1,
++		.width = A16_PANIC_WIDTH,
++		.height = A16_PANIC_HEIGHT,
++		.total_size = A16_PANIC_SIZE,
++		.plane_addr = { lower_32_bits(iova) },
++		.plane_size = { A16_PANIC_SIZE },
++		.plane_pitch = { A16_PANIC_PITCH },
++	};
++	kms->panic = panic;
++	return;
++
++unpin:
++	msm_gem_unpin_iova(bo, kms->base.vm);
++put_bo:
++	drm_gem_object_put(bo);
++warn:
++	drm_warn(kms->dev, "Failed to prepare DPU panic framebuffer: %pe\n", ERR_PTR(ret));
++}
++
++void dpu_panic_fini(struct dpu_kms *kms)
++{
++	struct dpu_panic *panic = kms->panic;
++
++	if (!panic)
++		return;
++
++	dpu_panic_invalidate(kms, ~0U);
++	kms->panic = NULL;
++	msm_gem_put_vaddr(panic->bo);
++	msm_gem_unpin_iova(panic->bo, kms->base.vm);
++	drm_gem_object_put(panic->bo);
++}
++
++void dpu_panic_set_encoder(struct dpu_kms *kms, struct drm_encoder *encoder)
++{
++	if (kms->panic)
++		kms->panic->encoder = encoder;
++}
++
++void dpu_panic_invalidate(struct dpu_kms *kms, unsigned int crtc_mask)
++{
++	struct dpu_panic *panic = kms->panic;
++	unsigned long flags;
++
++	if (!panic)
++		return;
++
++	raw_spin_lock_irqsave(&panic->lock, flags);
++	if (panic->state.crtc && (crtc_mask & drm_crtc_mask(panic->state.crtc)))
++		panic->state = (struct dpu_panic_state) {};
++	raw_spin_unlock_irqrestore(&panic->lock, flags);
++}
++
++static bool dpu_panic_collect_pipes(struct drm_crtc *crtc, struct dpu_panic_state *next)
++{
++	struct dpu_plane_state *pstate = to_dpu_plane_state(crtc->primary->state);
++	const struct drm_rect *prev_dst = NULL;
++	int height = A16_PANIC_HEIGHT;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(pstate->pipe); i++) {
++		const struct dpu_sw_pipe *pipe = &pstate->pipe[i];
++		const struct dpu_sw_pipe_cfg *cfg = &pstate->pipe_cfg[i];
++		const struct drm_rect *dst = &cfg->dst_rect;
++		const struct dpu_hw_sspp_ops *ops;
++		unsigned int j;
++		int sw, sh, width;
++		u32 mask;
++
++		if (!pipe->sspp)
++			continue;
++
++		ops = &pipe->sspp->ops;
++		mask = dpu_hw_ctl_sspp_flush_mask(pipe->sspp->idx);
++		if (!mask || !ops->setup_sourceaddress || !ops->setup_format ||
++		    !ops->setup_rects || !ops->setup_qos_lut)
++			return false;
++
++		if (!drm_rect_visible(&cfg->src_rect) || !drm_rect_visible(dst) ||
++		    dst->x1 < 0 || dst->y1 < 0 ||
++		    dst->x2 > A16_PANIC_WIDTH || dst->y2 > A16_PANIC_HEIGHT ||
++		    (prev_dst && (dst->x1 != prev_dst->x2 || dst->y1 != prev_dst->y1 ||
++				  dst->y2 != prev_dst->y2)))
++			return false;
++
++		/*
++		 * Keep the on-screen rectangle. Pack the source into the panic
++		 * buffer, removing crop and rotation. Cap the fetch width and
++		 * height at those of the running plane to stay within its vote.
++		 * Reuse upscaling when that is needed to cover the destination.
++		 */
++		sw = drm_rect_width(&cfg->src_rect);
++		sh = drm_rect_height(&cfg->src_rect);
++		width = min(sw, drm_rect_width(dst));
++		height = min3(height, sh, drm_rect_height(dst));
++		if (cfg->rotation & DRM_MODE_ROTATE_90) {
++			width = min(width, sh);
++			height = min(height, sw);
++		}
++
++		j = next->num_pipes++;
++		next->pipes[j] = *pipe;
++		next->pipe_cfg[j].src_rect = DRM_RECT_INIT(next->width, 0, width, 0);
++		next->pipe_cfg[j].dst_rect = *dst;
++		next->pipe_cfg[j].rotation = DRM_MODE_ROTATE_0;
++		next->width += width;
++		next->flush_mask |= mask;
++		prev_dst = dst;
++	}
++
++	if (!next->num_pipes)
++		return false;
++
++	next->height = height;
++	for (i = 0; i < next->num_pipes; i++) {
++		struct dpu_sw_pipe_cfg *cfg = &next->pipe_cfg[i];
++		struct dpu_sw_pipe *pipe = &next->pipes[i];
++
++		cfg->src_rect.y2 = height;
++
++		/* A single primary rectangle can share an SSPP with an overlay. */
++		if (next->num_pipes == 1 && pipe->multirect_index != DPU_SSPP_RECT_SOLO) {
++			if (!pipe->sspp->ops.setup_multirect)
++				return false;
++			pipe->multirect_index = DPU_SSPP_RECT_SOLO;
++			pipe->multirect_mode = DPU_SSPP_MULTIRECT_NONE;
++		}
++
++		if (!dpu_plane_panic_pipe_valid(pipe, cfg))
++			return false;
++
++		dpu_plane_prepare_panic_qos(crtc->primary, pipe, next->linear_format,
++					    drm_rect_width(&cfg->src_rect), &next->qos[i]);
++	}
++
++	return true;
++}
++
++static bool dpu_panic_collect_mixers(struct drm_crtc *crtc, struct dpu_panic_state *next)
++{
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
++	struct drm_plane *plane;
++	bool restage = crtc->primary->state->alpha != DRM_BLEND_ALPHA_OPAQUE;
++	unsigned int i, j;
++
++	drm_atomic_crtc_for_each_plane(plane, crtc) {
++		struct dpu_plane_state *cursor;
++
++		if (plane == crtc->primary || !plane->state->visible)
++			continue;
++
++		if (plane->type != DRM_PLANE_TYPE_CURSOR) {
++			restage = true;
++			break;
++		}
++
++		/* An independent cursor can remain over the panic screen. */
++		cursor = to_dpu_plane_state(plane->state);
++		for (i = 0; i < ARRAY_SIZE(cursor->pipe); i++)
++			for (j = 0; j < next->num_pipes; j++)
++				restage |= cursor->pipe[i].sspp == next->pipes[j].sspp;
++	}
++
++	for (i = 0; i < cstate->num_mixers; i++) {
++		struct dpu_hw_mixer *lm = cstate->mixers[i].hw_lm;
++		u32 mask;
++
++		/* The A16 eDP stream uses one CTL, including with dual mixers. */
++		if (cstate->mixers[i].lm_ctl != next->ctl)
++			return false;
++		if (!restage)
++			continue;
++
++		if (!lm || !lm->ops.setup_blendstage || !lm->ops.setup_blend_config ||
++		    !lm->ops.setup_alpha_out || !next->ctl->ops.set_active_pipes ||
++		    !next->ctl->ops.set_active_fetch_pipes)
++			return false;
++		mask = dpu_hw_ctl_mixer_flush_mask(lm->idx);
++		if (!mask)
++			return false;
++
++		next->mixers[next->num_mixers++] = lm;
++		next->flush_mask |= mask;
++	}
++
++	return true;
++}
++
++void dpu_panic_stage(struct dpu_kms *kms, struct drm_crtc *crtc)
++{
++	struct dpu_panic *panic = kms->panic;
++	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
++	const struct drm_display_mode *mode = &crtc->state->adjusted_mode;
++	struct drm_plane_state *primary = crtc->primary->state;
++	struct dpu_panic_state next = {};
++	unsigned long flags;
++
++	if (!panic || !panic->encoder ||
++	    crtc->state->encoder_mask != drm_encoder_mask(panic->encoder) ||
++	    !crtc->state->active || crtc->state->self_refresh_active ||
++	    !cstate->num_mixers || cstate->num_mixers > ARRAY_SIZE(next.mixers) ||
++	    mode->hdisplay != A16_PANIC_WIDTH || mode->vdisplay != A16_PANIC_HEIGHT)
++		return;
++
++	if (!primary->visible || primary->crtc != crtc || !primary->fb ||
++	    !dpu_plane_has_scanout(crtc->primary))
++		return;
++
++	next.format = primary->fb->format;
++	if (next.format->num_planes != 1 || next.format->cpp[0] != 4 || next.format->is_yuv)
++		return;
++
++	next.linear_format = mdp_get_format(&kms->base, next.format->format, DRM_FORMAT_MOD_LINEAR);
++	next.ctl = cstate->mixers[0].lm_ctl;
++	if (!next.linear_format || !next.ctl || !next.ctl->ops.get_flush_register ||
++	    !dpu_panic_collect_pipes(crtc, &next) || !dpu_panic_collect_mixers(crtc, &next))
++		return;
++
++	next.crtc = crtc;
++	next.plane = crtc->primary;
++	raw_spin_lock_irqsave(&panic->lock, flags);
++	panic->state = next;
++	raw_spin_unlock_irqrestore(&panic->lock, flags);
++}
++
++void dpu_panic_submit(struct dpu_encoder_phys *phys)
++{
++	struct dpu_panic *panic = phys->dpu_kms->panic;
++	struct dpu_panic_state *state;
++	struct dpu_hw_ctl *ctl = phys->hw_ctl;
++	unsigned long flags;
++
++	if (!panic || phys->parent != panic->encoder ||
++	    phys->intf_mode != INTF_MODE_VIDEO || !ctl ||
++	    !phys->hw_intf || !phys->hw_intf->ops.get_status)
++		return;
++
++	/*
++	 * Associate the snapshot with the actual CTL write, including deferred
++	 * commits. The reader checks that the hardware has latched it. No
++	 * commit-completion worker can rearm an invalidated snapshot.
++	 */
++	raw_spin_lock_irqsave(&panic->lock, flags);
++	state = &panic->state;
++	if (state->crtc && state->crtc == phys->parent->crtc && state->ctl == ctl &&
++	    (ctl->pending_flush_mask & state->flush_mask) == state->flush_mask)
++		state->intf = phys->hw_intf;
++	raw_spin_unlock_irqrestore(&panic->lock, flags);
++}
++
++int dpu_panic_get_scanout_buffer(struct drm_plane *plane, struct drm_scanout_buffer *sb)
++{
++	struct dpu_panic *panic = dpu_panic_plane_kms(plane)->panic;
++	struct dpu_panic_state *state = &panic->state;
++	struct dpu_hw_intf_status status;
++	u32 pending;
++	int ret;
++
++	if (state->plane != plane || !state->intf)
++		return -ENODEV;
++
++	state->intf->ops.get_status(state->intf, &status);
++	if (!status.is_en)
++		return -ENODEV;
++
++	/*
++	 * The commit has been submitted. Video-mode hardware can latch it
++	 * without the commit thread or a vblank IRQ handler running.
++	 */
++	ret = read_poll_timeout_atomic(state->ctl->ops.get_flush_register, pending,
++				       !pending, 10, A16_PANIC_FLUSH_TIMEOUT_US,
++				       false, state->ctl);
++	if (ret)
++		return ret;
++
++	sb->format = state->format;
++	sb->width = state->width;
++	sb->height = state->height;
++	sb->pitch[0] = A16_PANIC_PITCH;
++	iosys_map_set_vaddr(&sb->map[0], panic->vaddr);
++	return 0;
++}
++
++static void dpu_panic_restage_mixers(struct dpu_panic_state *state)
++{
++	const u32 blend_op = DPU_BLEND_FG_ALPHA_FG_CONST | DPU_BLEND_BG_ALPHA_BG_CONST;
++	struct dpu_hw_stage_cfg stage_cfg = {};
++	DECLARE_BITMAP(active_pipes, SSPP_MAX);
++	unsigned int i;
++
++	bitmap_zero(active_pipes, SSPP_MAX);
++	for (i = 0; i < state->num_pipes; i++) {
++		struct dpu_sw_pipe *pipe = &state->pipes[i];
++
++		stage_cfg.stage[DPU_STAGE_0][i] = pipe->sspp->idx;
++		stage_cfg.multirect_index[DPU_STAGE_0][i] = pipe->multirect_index;
++		__set_bit(pipe->sspp->idx, active_pipes);
++	}
++
++	for (i = 0; i < state->num_mixers; i++) {
++		struct dpu_hw_mixer *lm = state->mixers[i];
++
++		lm->ops.setup_blendstage(lm, lm->idx, &stage_cfg);
++		lm->ops.setup_blend_config(lm, DPU_STAGE_0, DRM_BLEND_ALPHA_OPAQUE, 0,
++					   blend_op);
++		lm->ops.setup_alpha_out(lm, BIT(DPU_STAGE_0));
++	}
++
++	state->ctl->ops.set_active_fetch_pipes(state->ctl, active_pipes);
++	state->ctl->ops.set_active_pipes(state->ctl, active_pipes);
++}
++
++void dpu_panic_flush(struct drm_plane *plane)
++{
++	struct dpu_kms *kms = dpu_panic_plane_kms(plane);
++	struct dpu_panic *panic = kms->panic;
++	struct dpu_panic_state *state = &panic->state;
++	bool cdp = kms->catalog->perf->cdp_cfg[DPU_PERF_CDP_USAGE_RT].rd_enable;
++	unsigned int i;
++
++	for (i = 0; i < state->num_pipes; i++) {
++		struct dpu_sw_pipe *pipe = &state->pipes[i];
++
++		pipe->sspp->ops.setup_sourceaddress(pipe, &panic->layout);
++		dpu_plane_setup_panic_pipe(pipe, &state->pipe_cfg[i], state->linear_format);
++		pipe->sspp->ops.setup_qos_lut(pipe->sspp, &state->qos[i]);
++		if (pipe->sspp->ops.setup_cdp)
++			pipe->sspp->ops.setup_cdp(pipe, state->linear_format, cdp);
++	}
++
++	if (state->num_mixers)
++		dpu_panic_restage_mixers(state);
++
++	/* Latch the source pipes and any mixer changes in one video frame. */
++	dpu_hw_ctl_flush_panic(state->ctl, state->flush_mask);
++}
++
++#if IS_ENABLED(CONFIG_DRM_PANIC)
++static int dpu_panic_display(struct drm_plane *plane, const char *description,
++			     enum drm_panic_type type, u32 fg, u32 bg, unsigned int qr_version)
++{
++	struct dpu_panic *panic = dpu_panic_plane_kms(plane)->panic;
++	unsigned long flags;
++	int ret;
++
++	if (!panic || !raw_spin_trylock_irqsave(&panic->lock, flags))
++		return -EBUSY;
++
++	ret = drm_plane_helper_display_panic_screen(plane, description, type, fg, bg, qr_version);
++	raw_spin_unlock_irqrestore(&panic->lock, flags);
++
++	return ret;
++}
++#endif
++
++const struct drm_plane_funcs *
++dpu_panic_plane_funcs(struct dpu_kms *kms, const struct drm_plane_funcs *funcs)
++{
++#if IS_ENABLED(CONFIG_DRM_PANIC)
++	struct dpu_panic *panic = kms->panic;
++
++	if (panic) {
++		if (!panic->plane_funcs.display_panic_screen) {
++			panic->plane_funcs = *funcs;
++			panic->plane_funcs.display_panic_screen = dpu_panic_display;
++		}
++		return &panic->plane_funcs;
++	}
++#endif
++	return funcs;
++}
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.h
+new file mode 100644
+index 0000000..8174b86
+--- /dev/null
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __DPU_PANIC_H__
++#define __DPU_PANIC_H__
++
++#include <linux/types.h>
++
++struct drm_crtc;
++struct drm_encoder;
++struct drm_plane;
++struct drm_plane_funcs;
++struct drm_scanout_buffer;
++struct dpu_encoder_phys;
++struct dpu_hw_qos_cfg;
++struct dpu_kms;
++struct dpu_sw_pipe;
++struct dpu_sw_pipe_cfg;
++struct msm_format;
++
++void dpu_panic_init(struct dpu_kms *kms);
++void dpu_panic_fini(struct dpu_kms *kms);
++void dpu_panic_set_encoder(struct dpu_kms *kms, struct drm_encoder *encoder);
++
++void dpu_panic_invalidate(struct dpu_kms *kms, unsigned int crtc_mask);
++void dpu_panic_stage(struct dpu_kms *kms, struct drm_crtc *crtc);
++void dpu_panic_submit(struct dpu_encoder_phys *phys);
++
++const struct drm_plane_funcs *
++dpu_panic_plane_funcs(struct dpu_kms *kms, const struct drm_plane_funcs *funcs);
++int dpu_panic_get_scanout_buffer(struct drm_plane *plane, struct drm_scanout_buffer *sb);
++void dpu_panic_flush(struct drm_plane *plane);
++void dpu_plane_prepare_panic_qos(struct drm_plane *plane, struct dpu_sw_pipe *pipe,
++				 const struct msm_format *format, u32 width,
++				 struct dpu_hw_qos_cfg *cfg);
++bool dpu_plane_panic_pipe_valid(struct dpu_sw_pipe *pipe, struct dpu_sw_pipe_cfg *cfg);
++void dpu_plane_setup_panic_pipe(struct dpu_sw_pipe *pipe, struct dpu_sw_pipe_cfg *cfg,
++				 const struct msm_format *format);
++bool dpu_plane_has_scanout(struct drm_plane *plane);
++
++#endif
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 1a471cd..2d2a31a 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -27,6 +27,7 @@
+ #include "dpu_crtc.h"
+ #include "dpu_vbif.h"
+ #include "dpu_plane.h"
++#include "dpu_panic.h"
+ 
+ #define DPU_DEBUG_PLANE(pl, fmt, ...) DRM_DEBUG_ATOMIC("plane%d " fmt,\
+ 		(pl) ? (pl)->base.base.id : -1, ##__VA_ARGS__)
+@@ -243,6 +244,32 @@ static int _dpu_plane_calc_fill_level(struct drm_plane *plane,
+ 	return total_fl;
+ }
+ 
++static struct dpu_hw_qos_cfg dpu_plane_qos_cfg(struct dpu_plane *pdpu,
++						struct dpu_sw_pipe *pipe,
++						u32 lut_usage, u32 fill_level)
++{
++	const struct dpu_perf_cfg *perf = pdpu->catalog->perf;
++
++	return (struct dpu_hw_qos_cfg) {
++		.creq_lut = _dpu_hw_get_qos_lut(&perf->qos_lut_tbl[lut_usage], fill_level),
++		.danger_lut = perf->danger_lut_tbl[lut_usage],
++		.safe_lut = perf->safe_lut_tbl[lut_usage],
++		.danger_safe_en = pdpu->is_rt_pipe && pipe->sspp->idx != SSPP_CURSOR0 &&
++				  pipe->sspp->idx != SSPP_CURSOR1,
++	};
++}
++
++void dpu_plane_prepare_panic_qos(struct drm_plane *plane, struct dpu_sw_pipe *pipe,
++				 const struct msm_format *format, u32 width,
++				 struct dpu_hw_qos_cfg *cfg)
++{
++	u32 fill_level = _dpu_plane_calc_fill_level(plane, pipe, DPU_QOS_LUT_USAGE_LINEAR,
++						  format, width);
++
++	*cfg = dpu_plane_qos_cfg(to_dpu_plane(plane), pipe, DPU_QOS_LUT_USAGE_LINEAR,
++				 fill_level);
++}
++
+ /**
+  * _dpu_plane_set_qos_lut - set QoS LUT of the given plane
+  * @plane:		Pointer to drm plane
+@@ -270,14 +297,7 @@ static void _dpu_plane_set_qos_lut(struct drm_plane *plane,
+ 	total_fl = _dpu_plane_calc_fill_level(plane, pipe, lut_usage, fmt,
+ 				drm_rect_width(&pipe_cfg->src_rect));
+ 
+-	cfg.creq_lut = _dpu_hw_get_qos_lut(&pdpu->catalog->perf->qos_lut_tbl[lut_usage], total_fl);
+-	cfg.danger_lut = pdpu->catalog->perf->danger_lut_tbl[lut_usage];
+-	cfg.safe_lut = pdpu->catalog->perf->safe_lut_tbl[lut_usage];
+-
+-	if (pipe->sspp->idx != SSPP_CURSOR0 &&
+-	    pipe->sspp->idx != SSPP_CURSOR1 &&
+-	    pdpu->is_rt_pipe)
+-		cfg.danger_safe_en = true;
++	cfg = dpu_plane_qos_cfg(pdpu, pipe, lut_usage, total_fl);
+ 
+ 	DPU_DEBUG_PLANE(pdpu, "pnum:%d ds:%d is_rt:%d\n",
+ 		pdpu->pipe - SSPP_VIG0,
+@@ -1789,6 +1809,40 @@ static bool dpu_plane_format_mod_supported(struct drm_plane *plane,
+ 	return false;
+ }
+ 
++bool dpu_plane_panic_pipe_valid(struct dpu_sw_pipe *pipe, struct dpu_sw_pipe_cfg *cfg)
++{
++	int sw = drm_rect_width(&cfg->src_rect);
++	int sh = drm_rect_height(&cfg->src_rect);
++	int dw = drm_rect_width(&cfg->dst_rect);
++	int dh = drm_rect_height(&cfg->dst_rect);
++
++	if (sw == dw && sh == dh)
++		return true;
++
++	return pipe->multirect_index == DPU_SSPP_RECT_SOLO &&
++	       pipe->sspp->cap->sblk->scaler_blk.len && pipe->sspp->ops.setup_scaler &&
++	       dw <= sw * MAX_UPSCALE_RATIO && dh <= sh * MAX_UPSCALE_RATIO;
++}
++
++void dpu_plane_setup_panic_pipe(struct dpu_sw_pipe *pipe, struct dpu_sw_pipe_cfg *cfg,
++				 const struct msm_format *format)
++{
++	pipe->sspp->ops.setup_rects(pipe, cfg);
++	_dpu_plane_setup_scaler(pipe, format, false, cfg);
++	if (pipe->sspp->ops.setup_multirect)
++		pipe->sspp->ops.setup_multirect(pipe);
++
++	/* The panic framebuffer needs neither compressed fetch nor rotation. */
++	pipe->sspp->ops.setup_format(pipe, format, 0);
++}
++
++bool dpu_plane_has_scanout(struct drm_plane *plane)
++{
++	struct dpu_plane *pdpu = to_dpu_plane(plane);
++
++	return !pdpu->is_error && !(pdpu->color_fill & DPU_PLANE_COLOR_FILL_FLAG);
++}
++
+ static const struct drm_plane_funcs dpu_plane_funcs = {
+ 		.update_plane = drm_atomic_helper_update_plane,
+ 		.disable_plane = drm_atomic_helper_disable_plane,
+@@ -1804,6 +1858,8 @@ static const struct drm_plane_helper_funcs dpu_plane_helper_funcs = {
+ 		.cleanup_fb = dpu_plane_cleanup_fb,
+ 		.atomic_check = dpu_plane_atomic_check,
+ 		.atomic_update = dpu_plane_atomic_update,
++		.get_scanout_buffer = dpu_panic_get_scanout_buffer,
++		.panic_flush = dpu_panic_flush,
+ };
+ 
+ static const struct drm_plane_helper_funcs dpu_plane_virtual_helper_funcs = {
+@@ -1811,6 +1867,8 @@ static const struct drm_plane_helper_funcs dpu_plane_virtual_helper_funcs = {
+ 	.cleanup_fb = dpu_plane_cleanup_fb,
+ 	.atomic_check = dpu_plane_atomic_check,
+ 	.atomic_update = dpu_plane_atomic_update,
++	.get_scanout_buffer = dpu_panic_get_scanout_buffer,
++	.panic_flush = dpu_panic_flush,
+ };
+ 
+ /* initialize plane */
+@@ -1826,11 +1884,15 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
+ 	struct dpu_plane *pdpu;
+ 	struct msm_drm_private *priv = dev->dev_private;
+ 	struct dpu_kms *kms = to_dpu_kms(priv->kms);
++	const struct drm_plane_funcs *funcs = &dpu_plane_funcs;
+ 	uint32_t supported_rotations;
+ 	int ret;
+ 
++	if (type == DRM_PLANE_TYPE_PRIMARY)
++		funcs = dpu_panic_plane_funcs(kms, funcs);
++
+ 	pdpu = drmm_universal_plane_alloc(dev, struct dpu_plane, base,
+-				0xff, &dpu_plane_funcs,
++				0xff, funcs,
+ 				format_list, num_formats,
+ 				supported_format_modifiers, type, NULL);
+ 	if (IS_ERR(pdpu))

@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=17
+pkgrel=21
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -44,6 +44,7 @@ _patches=(
   dsc-05-drm-msm-dpu-support-dsc-on-displayport.patch
   dsc-06-drm-msm-dp-enable-dsc-for-sst-streams.patch
   dsc-07-drm-msm-dpu-clear-released-dsc-blocks.patch
+  drm-msm-dpu-a16-panic.patch
   qcom-pmic-glink-optional-pdr.patch
   rtc-qcom-pmic-gio.patch
   asus-glymur-ec-a16-fan-pwm.patch
@@ -58,7 +59,7 @@ source=(
 )
 sha256sums=(
   bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
-  149ae9795547fc72cc5a9259d8dd73e028c67e15836589247ec064a844aeea9f
+  7302a2150d7babc08be890afdeb6f35b38078cd482b6400af9417de14b196987
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
   f858bd94bb2a10b9e54aa56ef9d08731e133ded6e26e609e1d0197726e15f788
@@ -92,6 +93,7 @@ sha256sums=(
   d08ab606c0fcf79ea5dd88101a363a14207de0cd605256ae99cc1490f7f29554
   684a12c454b6ae2cfddce20ae955a4a819e72f4e19c1ef328302a826ffc53e95
   36d662567012d1c9541f8d4e62740f8cbc59b603ddfa22385f77941171c7e510
+  6ed9bcaa291935337bdd4766e47a483d82e6a92a5a2caddfd82772d83ab22b30
   8775011b7d54b85aac9d91168d95c209856957d42315a6e7e9d829e27eb3ce40
   2a200ad4f491d4d578967a7821aeb19602a2dcff2f78d53f27780ca43f28ca86
   c90f8b8fd4db7031f3bdb73b1229af2815c7f3ee3f48f888c3ee3fd7ea551a4f

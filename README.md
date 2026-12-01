@@ -6,6 +6,7 @@ Custom Linux kernel Arch package for the ASUS Zenbook A16 UX3607OA.
 Based on the Arch Linux x86 kernel config + glymur additions.
 
 ## patches
+- DRM panic (codex) - supports showing DRM panic while eDP is active including with HDR and DSC on (allocates panic fb early). to disable: `msm.dpu_panic=0`
 - 20-patch HDR series
 - 6-patch DSC on eDP series + fix for stale pointers
 - WLAN ASPM going through the PCIe subsytem
