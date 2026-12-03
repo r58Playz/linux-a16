@@ -9,12 +9,3 @@ diff --git a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts b/arc
  	reset-gpios = <&tlmm 146 GPIO_ACTIVE_LOW>;
  	wake-gpios = <&tlmm 148 GPIO_ACTIVE_LOW>;
  };
-@@ -849,6 +850,8 @@
- };
- 
- &pcie5_port0 {
-+	aspm-no-l0s;
-+	aspm-no-l1;
- 	reset-gpios = <&tlmm 152 GPIO_ACTIVE_LOW>;
- 	wake-gpios = <&tlmm 154 GPIO_ACTIVE_LOW>;
- };

@@ -1,0 +1,151 @@
+Subject: [PATCH] arm64: dts: qcom: glymur-asus-zenbook-a16: PMIC die temps and GPU cooling
+
+FurMark at the top GPU OPP pulls ~46A through the 11-phase GX rail (7
+phases on PMCX0102 C_E0, 4 on PMH0104 I_E0). PMH0104 I_E0 reaches its 95C
+alarm stage within seconds and nothing reacts until the 115C critical trip
+powers the machine off.
+
+Bind the passive trips of both GX rail PMICs to the GPU, which is what the
+vendor "GPU limits policy" does on this board. PMH0104 has no ADC and only
+reports alarm stages, so it clamps the GPU to 1350 MHz while the alarm is
+raised instead of stepping.
+
+Also describe the die temperature ADC channels of the PMICs that have one
+and feed them to their temp alarms, like glymur-crd.dtsi does, so those
+zones report real temperatures instead of alarm stages.
+---
+diff --git a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+--- a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
++++ b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+@@ -321,6 +321,47 @@
+ 		};
+ 	};
+ 
++	thermal-zones {
++		/* These two PMICs supply the GPU core rail. */
++		pmcx0102-c0-thermal {
++			trips {
++				/*
++				 * PMH0104 I_E0 raises its alarm when this die reads
++				 * about 80C, which is also the lowest stage 1 setting.
++				 */
++				pmcx0102_c0_passive: trip0 {
++					temperature = <80000>;
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&pmcx0102_c0_passive>;
++					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		pmh0104-i0-thermal {
++			trips {
++				pmh0104_i0_passive: trip0 {
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&pmh0104_i0_passive>;
++					/*
++					 * No die temperature ADC on this PMIC, only alarm
++					 * stages, so step_wise cannot walk the states.
++					 * Clamp to 1350 MHz while the alarm is raised.
++					 */
++					cooling-device = <&gpu 3 3>;
++				};
++			};
++		};
++	};
++
+ 	wlan-connector {
+ 		compatible = "pcie-m2-e-connector";
+ 		vpcie3v3-supply = <&vreg_wcn_3p3>;
+@@ -864,11 +905,83 @@
+ 	};
+ };
+ 
++&pmcx0102_c_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 2)>;
++	io-channel-names = "thermal";
++};
++
++&pmcx0102_c_e1_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(1, 2)>;
++	io-channel-names = "thermal";
++};
++
++&pmcx0102_d_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 3)>;
++	io-channel-names = "thermal";
++};
++
++&pmcx0102_d_e1_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(1, 3)>;
++	io-channel-names = "thermal";
++};
++
++&pmh0101_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 1)>;
++	io-channel-names = "thermal";
++};
++
++&pmh0110_f_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 5)>;
++	io-channel-names = "thermal";
++};
++
++&pmh0110_f_e1_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(1, 5)>;
++	io-channel-names = "thermal";
++};
++
+ &pmk8850_rtc {
+ 	/* The SoCCP GIO RTC provides wall-clock time on this board. */
+ 	status = "disabled";
+ };
+ 
++&pmk8850_vadc {
++	channel@103 {
++		reg = <ADC5_GEN4_DIE_TEMP(0, 1)>;
++		label = "pmh0101_die_temp";
++	};
++
++	channel@203 {
++		reg = <ADC5_GEN4_DIE_TEMP(0, 2)>;
++		label = "pmcx0102_c_e0_die_temp";
++	};
++
++	channel@303 {
++		reg = <ADC5_GEN4_DIE_TEMP(0, 3)>;
++		label = "pmcx0102_d_e0_die_temp";
++	};
++
++	channel@503 {
++		reg = <ADC5_GEN4_DIE_TEMP(0, 5)>;
++		label = "pmh0110_f_e0_die_temp";
++	};
++
++	channel@2203 {
++		reg = <ADC5_GEN4_DIE_TEMP(1, 2)>;
++		label = "pmcx0102_c_e1_die_temp";
++	};
++
++	channel@2303 {
++		reg = <ADC5_GEN4_DIE_TEMP(1, 3)>;
++		label = "pmcx0102_d_e1_die_temp";
++	};
++
++	channel@2503 {
++		reg = <ADC5_GEN4_DIE_TEMP(1, 5)>;
++		label = "pmh0110_f_e1_die_temp";
++	};
++};
++
+ &remoteproc_adsp {
+ 	firmware-name = "qcom/glymur/ASUSTeK/UX3607OA/qcadsp8480.mbn",
+ 			"qcom/glymur/ASUSTeK/UX3607OA/adsp_dtbs.elf";

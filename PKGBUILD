@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=23
+pkgrel=27
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -51,6 +51,12 @@ _patches=(
   hid-asus-zenbook-a16-keyboard-fn-lock.patch
   soundwire-qcom-disable-interrupt-before-gating-clock.patch
   soundwire-qcom-wait-for-link-stop-before-gating-clock.patch
+  dts-a16-pmic-thermal.patch
+  drm-msm-a8xx-x285-clx.patch
+  pcie-recalib-01-thermal-of-add-thermal-zone-get-zone-by-node-api.patch
+  pcie-recalib-02-dt-bindings-pci-qcom-pcie-x1e80100-add-qcom-pcie-rec.patch
+  pcie-recalib-03-pci-qcom-recalibrate-the-phy-on-temperature-drift.patch
+  pcie-recalib-04-arm64-dts-qcom-glymur-describe-the-pcie-thermal-inpu.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -64,7 +70,7 @@ sha256sums=(
   7302a2150d7babc08be890afdeb6f35b38078cd482b6400af9417de14b196987
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
-  cb07640de43fc30e23dfcbb4299227cb1333c6d8f9f0088e2dae4816442672cd
+  7d788afff48573159885cc2c8f83d426f6bb4a1edb96e0c6a5a29344f9f8b040
   23787ed6778707c11aef3e08e8b45b3c6b694dbfd7ef4de325c0eb4a29842762
   790183926d1c0c9772c3ada95a3f3470743e5a40c9888e4464386bf4b7def6fe
   17a297b0cb0a8c6e703ed5bda26d6bc42393ae316b5de7eae150d33969e7e9b0
@@ -102,6 +108,12 @@ sha256sums=(
   7091fc369349aa97bba8d758577c1891f46ce1618c559ed81cfeb6509da19826
   f315d0e2985dc306821f7f2e63d13846bdce40d9a6f8831f93baf28f96af4973
   90b1b8948aaf662361a154d629440adb5fae3b133524f39b26e4c4c68d1c4ad8
+  9490513363149d3b723200b4dfadad67f97f09dc70189f7453732f3c375c6ce9
+  bac35946e814a0a055dc9a50065c5318592e8a2ac1362ebcb21c464575ac8208
+  db57eb3e6b62f1f6a6ef4631d3f6cf29d04d28c89ab57b278d4ba49d98f868fc
+  47b26c2e825fed8a39f7e311ed03b79e434ac6475efacf4a2587c803630e581b
+  46821748dcd2e2bd6b8ef62bf0da928213db10edf8806301b21b925cdbf998f4
+  d4be6e837ef9082d8f60d90f2fa162e8f2f626fe0eb813c71cfdfa9ec4a8462c
 )
 
 prepare() {

@@ -10,13 +10,15 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - 20-patch HDR series
 - 6-patch DSC on eDP series + fix for stale pointers
 - WLAN ASPM uses the PCIe subsystem, with L1 enabled and L1.1/L1.2 disabled
-- NVMe link ASPM is disabled on its own root port
+- NVMe PCIe PHY is recalibrated on temperature drift (4-patch series from the list, v1)
 - Fn Lock support in hid-asus
 - cpufreq correct boost limit
 - show full fan pwm
 - pmic optional pdr
 - RTC driver via GIO
 - fix audio randomly not working
+- add gpu current limits
+- add pmic throttle associations
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor

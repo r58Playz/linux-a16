@@ -1,0 +1,147 @@
+Subject: [PATCH] drm/msm/a8xx: add CLX and IFF/PCLX limits tables for X2-85
+
+The X2-85 catalog entry has no current limiter configuration, so the GMU
+runs the GX and MXG rails without peak current protection. Add the tables
+the vendor Windows driver (qcdxkm8480.sys) sends for chip family 0xa1:
+11 GX phases and 3 MXG phases rated 6A each, i.e. 66A and 18A peak. The
+phase counts match the buck setpoints seen on the UX3607OA.
+
+Add a disable_clx module parameter next to disable_acd so a GMU firmware
+that rejects the tables does not leave the GPU unusable.
+---
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+@@ -933,9 +933,10 @@
+ 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+ 	const struct a6xx_info *info = adreno_gpu->info->a6xx;
+ 	struct a6xx_hfi_clx_table_v2_cmd cmd = { 0 };
++	extern bool disable_clx;
+ 	int ret;
+ 
+-	if (!info->clx_tbl)
++	if (!info->clx_tbl || disable_clx)
+ 		return 0;
+ 
+ 	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_CLX, 1, 0);
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+--- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+@@ -438,6 +438,94 @@
+ };
+ DECLARE_ADRENO_REGLIST_PIPE_LIST(x285_dyn_pwrup_reglist);
+ 
++/*
++ * GX is fed by 11 buck phases and MXG by 3, each rated for 6A, so the peak
++ * limits are 66A and 18A.
++ */
++static const struct a6xx_hfi_clx_table_v2_cmd x285_clx_tbl = {
++	.version = 2 << 16,
++	.domain = {
++		/* GX DOMAIN */
++		{
++			.data = CLX_DATA(60, 11, 0, 1),
++			.clxt = 0,
++			.clxh = 0,
++			.urg_mode = 1,
++			.lkg_en = 0,
++			.curr_budget = 100,
++		},
++		/* MXG DOMAIN */
++		{
++			.data = CLX_DATA(60, 3, 1, 1),
++			.clxt = 0,
++			.clxh = 0,
++			.urg_mode = 1,
++			.lkg_en = 0,
++			.curr_budget = 100,
++		},
++	},
++};
++
++static struct a6xx_hfi_limits_tbl x285_limits_tbl[] = {
++	{
++		.feature_id = GMU_MIT_IFF,
++		.domain = GMU_GX_DOMAIN,
++		.feature_rev = 0,
++		.cfg = {
++			.enable = 1,
++			.msg_path = 0,
++			.lkg_en = 0,
++			.mode = 0,
++			.sid = 12,
++			.mit_time = 5,
++			.curr_limit = 18000,
++		},
++	},
++	{
++		.feature_id = GMU_MIT_IFF,
++		.domain = GMU_MX_DOMAIN,
++		.feature_rev = 0,
++		.cfg = {
++			.enable = 1,
++			.msg_path = 0,
++			.lkg_en = 0,
++			.mode = 0,
++			.sid = 18,
++			.mit_time = 2000,
++			.curr_limit = 6000,
++		},
++	},
++	{
++		.feature_id = GMU_MIT_PCLX,
++		.domain = GMU_GX_DOMAIN,
++		.feature_rev = 0,
++		.cfg = {
++			.enable = 1,
++			.msg_path = 0,
++			.lkg_en = 0,
++			.mode = 0,
++			.sid = 6,
++			.mit_time = 3,
++			.curr_limit = 66000,
++		},
++	},
++	{
++		.feature_id = GMU_MIT_PCLX,
++		.domain = GMU_MX_DOMAIN,
++		.feature_rev = 0,
++		.cfg = {
++			.enable = 0,
++			.msg_path = 0,
++			.lkg_en = 0,
++			.mode = 0,
++			.sid = 6,
++			.mit_time = 3,
++			.curr_limit = 18000,
++		},
++	},
++};
++DECLARE_ADRENO_LIMITS_TABLE(x285_limits);
++
+ static const struct adreno_reglist_pipe a810_nonctxt_regs[] = {
+ 	{ REG_A8XX_CP_SMMU_STREAM_ID_LPAC, 0x00000101, BIT(PIPE_NONE) },
+ 	{ REG_A8XX_GRAS_DBG_ECO_CNTL, 0x00f80800, BIT(PIPE_BV) | BIT(PIPE_BR) },
+@@ -1527,6 +1615,8 @@
+ 				},
+ 				{ /* sentinel */ },
+ 			},
++			.clx_tbl = &x285_clx_tbl,
++			.limits_tbl = &x285_limits,
+ 		},
+ 		.speedbins = ADRENO_SPEEDBINS(
+ 			{ 0,   0 },
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -24,6 +24,10 @@
+ MODULE_PARM_DESC(disable_acd, "Forcefully disable GPU ACD");
+ module_param_unsafe(disable_acd, bool, 0400);
+ 
++bool disable_clx;
++MODULE_PARM_DESC(disable_clx, "Forcefully disable GMU current limiters (CLX, IFF, PCLX)");
++module_param_unsafe(disable_clx, bool, 0400);
++
+ static bool skip_gpu;
+ MODULE_PARM_DESC(skip_gpu, "Disable GPU driver register (0=enable GPU driver register (default), 1=skip GPU driver register");
+ module_param(skip_gpu, bool, 0400);
