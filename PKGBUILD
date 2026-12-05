@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=27
+pkgrel=28
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -57,6 +57,7 @@ _patches=(
   pcie-recalib-02-dt-bindings-pci-qcom-pcie-x1e80100-add-qcom-pcie-rec.patch
   pcie-recalib-03-pci-qcom-recalibrate-the-phy-on-temperature-drift.patch
   pcie-recalib-04-arm64-dts-qcom-glymur-describe-the-pcie-thermal-inpu.patch
+  pcie-recalib-05-local-pci-qcom-wait-for-the-recalibration-speed-switch.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -114,6 +115,7 @@ sha256sums=(
   47b26c2e825fed8a39f7e311ed03b79e434ac6475efacf4a2587c803630e581b
   46821748dcd2e2bd6b8ef62bf0da928213db10edf8806301b21b925cdbf998f4
   d4be6e837ef9082d8f60d90f2fa162e8f2f626fe0eb813c71cfdfa9ec4a8462c
+  ef7bd04b30b16b626a250f6b4da033fd6d2ced0135b162d4324eb17e559b7821
 )
 
 prepare() {

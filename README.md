@@ -10,7 +10,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - 20-patch HDR series
 - 6-patch DSC on eDP series + fix for stale pointers
 - WLAN ASPM uses the PCIe subsystem, with L1 enabled and L1.1/L1.2 disabled
-- NVMe PCIe PHY is recalibrated on temperature drift (4-patch series from the list, v1)
+- NVMe PCIe PHY is recalibrated on temperature drift (4-patch series from the list, v1, plus a local fix for the speed switch)
 - Fn Lock support in hid-asus
 - cpufreq correct boost limit
 - show full fan pwm
