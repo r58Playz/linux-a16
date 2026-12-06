@@ -19,6 +19,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - fix audio randomly not working
 - add gpu current limits
 - add pmic throttle associations
+- enable video decoder and patch so that [qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver) works
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor
