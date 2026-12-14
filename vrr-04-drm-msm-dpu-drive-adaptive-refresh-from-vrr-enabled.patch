@@ -1,0 +1,348 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toshit Chawda <toshit.chawda@gmail.com>
+Date: Sun, 13 Dec 2026 18:41:33 -0800
+Subject: [PATCH 4/5] drm/msm/dpu: drive adaptive refresh from the CRTC's
+ VRR_ENABLED
+
+When the CRTC has VRR_ENABLED set and the DisplayPort sink can follow a
+stretched vertical blanking down to a minimum refresh rate, enable AVR
+on the video mode INTF:
+
+ - Program the AVR timeout to the minimum rate and select continuous mode
+   before the commit that turns AVR on. The sink's range is looked up on
+   every kickoff, as it is only known once the EDID has been parsed,
+   which may be after the modeset.
+ - Enable or disable AVR after the CTL flush and arm the AVR trigger on
+   every kickoff, so each commit starts a new frame right after the
+   current one instead of at the timeout.
+ - Turn AVR off when the timing engine is set up or disabled.
+
+Toggling VRR doesn't need a modeset.
+
+As frames can now last up to 1/min_fps, base the frame-done timer and
+the commit-done wait on the minimum rate. Clamp the scanout position
+once the line counter runs past the nominal VTOTAL.
+
+The AVR trigger starts the frame carrying a commit right away, so its
+flush latches as the commit is submitted. The commit thread could then
+see the flush done and send the page flip event before the vsync IRQ of
+that frame updated the vblank timestamp, giving the event the timestamp
+of the previous vblank. On VRR capable outputs, also wait for the vsync
+IRQ following the kickoff before reporting the commit as done.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      |  8 ++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 31 +++++-
+ .../gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h  | 32 ++++++
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_vid.c  | 97 ++++++++++++++++++-
+ 4 files changed, 165 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index b3d8fabda5ef..3efa18e9e425 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -304,6 +304,14 @@ static bool dpu_crtc_get_scanout_position(struct drm_crtc *crtc,
+ 
+ 	line = dpu_encoder_get_linecount(encoder);
+ 
++	/*
++	 * With adaptive refresh the timing engine can hold the frame past
++	 * VTOTAL until the next one is triggered. When the next frame starts
++	 * isn't known, so report the end of the nominal front porch.
++	 */
++	if (line > vfp_end)
++		line = vfp_end;
++
+ 	if (line < vactive_start)
+ 		line -= vactive_start;
+ 	else if (line > vactive_end)
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 9b1a02dbf457..a996a920d73f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -2084,6 +2084,23 @@ static void dpu_encoder_prep_dsc(struct dpu_encoder_virt *dpu_enc,
+ 					 dsc, dsc_common_mode, initial_lines);
+ }
+ 
++/*
++ * Lowest refresh rate the timing engine may stretch frames to, or 0 if the
++ * sink isn't VRR capable or its range doesn't cover the current mode.
++ */
++static u32 dpu_encoder_vrr_min_fps(struct dpu_encoder_virt *dpu_enc,
++				   const struct drm_crtc_state *crtc_state)
++{
++	struct msm_drm_private *priv = dpu_enc->base.dev->dev_private;
++	struct msm_display_info *disp_info = &dpu_enc->disp_info;
++	int index = disp_info->h_tile_instance[0];
++
++	if (disp_info->intf_type != INTF_DP || !priv->kms->dp[index])
++		return 0;
++
++	return msm_dp_vrr_min_fps(priv->kms->dp[index], &crtc_state->adjusted_mode);
++}
++
+ /**
+  * dpu_encoder_prepare_for_kickoff - schedule double buffer flip of the ctl
+  *	path (i.e. ctl flush and start) at next appropriate time.
+@@ -2096,16 +2113,25 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
+ 	struct dpu_encoder_virt *dpu_enc;
+ 	struct dpu_encoder_phys *phys;
+ 	bool needs_hw_reset = false;
++	bool vrr_req = false;
++	u32 vrr_min_fps = 0;
+ 	unsigned int i;
+ 
+ 	dpu_enc = to_dpu_encoder_virt(drm_enc);
+ 
+ 	trace_dpu_enc_prepare_kickoff(DRMID(drm_enc));
+ 
++	if (drm_enc->crtc && drm_enc->crtc->state) {
++		vrr_req = drm_enc->crtc->state->vrr_enabled;
++		vrr_min_fps = dpu_encoder_vrr_min_fps(dpu_enc, drm_enc->crtc->state);
++	}
++
+ 	/* prepare for next kickoff, may include waiting on previous kickoff */
+ 	DPU_ATRACE_BEGIN("enc_prepare_for_kickoff");
+ 	for (i = 0; i < dpu_enc->num_phys_encs; i++) {
+ 		phys = dpu_enc->phys_encs[i];
++		phys->vrr_req = vrr_req;
++		phys->vrr_min_fps = vrr_min_fps;
+ 		if (phys->ops.prepare_for_kickoff)
+ 			phys->ops.prepare_for_kickoff(phys);
+ 		if (phys->enable_state == DPU_ENC_ERR_NEEDS_HW_RESET)
+@@ -2163,7 +2189,10 @@ void dpu_encoder_start_frame_done_timer(struct drm_encoder *drm_enc)
+ 
+ 	dpu_enc = to_dpu_encoder_virt(drm_enc);
+ 	timeout_ms = DPU_ENCODER_FRAME_DONE_TIMEOUT_FRAMES * 1000 /
+-			drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode);
++			(dpu_enc->cur_master ?
++			 dpu_encoder_phys_frame_rate(dpu_enc->cur_master,
++				&drm_enc->crtc->state->adjusted_mode) :
++			 drm_mode_vrefresh(&drm_enc->crtc->state->adjusted_mode));
+ 
+ 	atomic_set(&dpu_enc->frame_done_timeout_ms, timeout_ms);
+ 	mod_timer(&dpu_enc->frame_done_timer,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+index 61b22d949454..713fff50593d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h
+@@ -172,6 +172,14 @@ enum dpu_intr_idx {
+  * @pending_kickoff_wq:		Wait queue for blocking until kickoff completes
+  * @irq:			IRQ indices
+  * @has_intf_te:		Interface TE configuration support
++ * @vrr_min_fps:	Lowest refresh rate of the sink when it is VRR capable in
++ *			the current mode, 0 if adaptive refresh can't be used.
++ *			Updated before every kickoff.
++ * @vrr_req:		Adaptive refresh requested by the current CRTC state
++ * @avr_on:		Adaptive variable refresh is enabled on the INTF
++ * @avr_timing:		INTF timing the AVR timeout is derived from
++ * @vblank_handled_cnt:	Vsync IRQs whose vblank has been passed on to DRM
++ * @kickoff_vblank_cnt:	vblank_handled_cnt sampled before the last kickoff
+  */
+ struct dpu_encoder_phys {
+ 	struct drm_encoder *parent;
+@@ -198,8 +206,32 @@ struct dpu_encoder_phys {
+ 	wait_queue_head_t pending_kickoff_wq;
+ 	unsigned int irq[INTR_IDX_MAX];
+ 	bool has_intf_te;
++	u32 vrr_min_fps;
++	bool vrr_req;
++	bool avr_on;
++	struct dpu_hw_intf_timing_params avr_timing;
++	atomic_t vblank_handled_cnt;
++	int kickoff_vblank_cnt;
+ };
+ 
++/**
++ * dpu_encoder_phys_frame_rate - lowest frame rate the timing engine may run at
++ * @phys_enc: Pointer to physical encoder structure
++ * @mode: Mode the encoder is driving
++ *
++ * Adaptive refresh can stretch a frame up to 1/vrr_min_fps, so timeouts that
++ * are derived from the frame rate must use the minimum rate when it is usable.
++ */
++static inline unsigned int
++dpu_encoder_phys_frame_rate(struct dpu_encoder_phys *phys_enc,
++			    const struct drm_display_mode *mode)
++{
++	if (phys_enc->vrr_min_fps)
++		return phys_enc->vrr_min_fps;
++
++	return drm_mode_vrefresh(mode);
++}
++
+ static inline int dpu_encoder_phys_inc_pending(struct dpu_encoder_phys *phys)
+ {
+ 	atomic_inc_return(&phys->pending_ctlstart_cnt);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+index 6eca56438701..aad16ab57dde 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -15,6 +15,8 @@
+ #include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_managed.h>
+ 
++#include <linux/string_choices.h>
++
+ #define DPU_DEBUG_VIDENC(e, fmt, ...) DPU_DEBUG("enc%d intf%d " fmt, \
+ 		(e) && (e)->parent ? \
+ 		(e)->parent->base.id : -1, \
+@@ -329,6 +331,16 @@ static void dpu_encoder_phys_vid_setup_timing_engine(
+ 			&timing_params, fmt);
+ 	phys_enc->hw_ctl->ops.setup_intf_cfg(phys_enc->hw_ctl, &intf_cfg);
+ 
++	/*
++	 * AVR is (re-)enabled by the first kickoff after enable if the CRTC
++	 * asks for adaptive refresh, see prepare_for_kickoff.
++	 */
++	phys_enc->avr_timing = timing_params;
++	if (phys_enc->hw_intf->ops.avr_enable) {
++		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf, false);
++		phys_enc->avr_on = false;
++	}
++
+ 	/* setup which pp blk will connect to this intf */
+ 	if (phys_enc->hw_intf->ops.bind_pingpong_blk)
+ 		phys_enc->hw_intf->ops.bind_pingpong_blk(
+@@ -355,6 +367,8 @@ static void dpu_encoder_phys_vid_vblank_irq(void *arg)
+ 	DPU_ATRACE_BEGIN("vblank_irq");
+ 
+ 	dpu_encoder_vblank_callback(phys_enc->parent, phys_enc);
++	/* the vblank count and timestamp are now up to date */
++	atomic_inc(&phys_enc->vblank_handled_cnt);
+ 
+ 	atomic_read(&phys_enc->pending_kickoff_cnt);
+ 
+@@ -540,6 +554,37 @@ static int dpu_encoder_phys_vid_wait_for_tx_complete(
+ 	return ret;
+ }
+ 
++static unsigned int dpu_encoder_phys_vid_commit_timeout_ms(
++		struct dpu_encoder_phys *phys_enc)
++{
++	/* a flush can wait for up to one stretched frame to latch */
++	if (phys_enc->vrr_min_fps)
++		return max(50U, 2 * DIV_ROUND_UP(MSEC_PER_SEC, phys_enc->vrr_min_fps));
++
++	return 50;
++}
++
++static bool dpu_encoder_phys_vid_commit_done(struct dpu_encoder_phys *phys_enc)
++{
++	struct dpu_hw_ctl *hw_ctl = phys_enc->hw_ctl;
++
++	if (hw_ctl->ops.get_flush_register(hw_ctl))
++		return false;
++
++	/*
++	 * The commit's page flip event is sent once this returns, with the
++	 * timestamp of the last vblank DRM has seen. With adaptive refresh the
++	 * AVR trigger starts the new frame right away, so the flush latches
++	 * as the commit is submitted and can be seen before the vsync IRQ of
++	 * that frame has updated the timestamp. Wait for that IRQ as well.
++	 */
++	if (phys_enc->vrr_min_fps &&
++	    atomic_read(&phys_enc->vblank_handled_cnt) == phys_enc->kickoff_vblank_cnt)
++		return false;
++
++	return true;
++}
++
+ static int dpu_encoder_phys_vid_wait_for_commit_done(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -550,8 +595,8 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
+ 		return 0;
+ 
+ 	ret = wait_event_timeout(phys_enc->pending_kickoff_wq,
+-		(hw_ctl->ops.get_flush_register(hw_ctl) == 0),
+-		msecs_to_jiffies(50));
++		dpu_encoder_phys_vid_commit_done(phys_enc),
++		msecs_to_jiffies(dpu_encoder_phys_vid_commit_timeout_ms(phys_enc)));
+ 	if (ret <= 0) {
+ 		DPU_ERROR("vblank timeout: %x\n", hw_ctl->ops.get_flush_register(hw_ctl));
+ 		return -ETIMEDOUT;
+@@ -560,6 +605,12 @@ static int dpu_encoder_phys_vid_wait_for_commit_done(
+ 	return 0;
+ }
+ 
++static bool dpu_encoder_phys_vid_wants_avr(struct dpu_encoder_phys *phys_enc)
++{
++	return phys_enc->vrr_req && phys_enc->vrr_min_fps &&
++		phys_enc->hw_intf && phys_enc->hw_intf->ops.avr_enable;
++}
++
+ static void dpu_encoder_phys_vid_prepare_for_kickoff(
+ 		struct dpu_encoder_phys *phys_enc)
+ {
+@@ -570,6 +621,10 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
+ 	drm_enc = phys_enc->parent;
+ 
+ 	ctl = phys_enc->hw_ctl;
++
++	/* sampled before the flush, see dpu_encoder_phys_vid_commit_done() */
++	phys_enc->kickoff_vblank_cnt = atomic_read(&phys_enc->vblank_handled_cnt);
++
+ 	if (!ctl->ops.wait_reset_status)
+ 		return;
+ 
+@@ -585,6 +640,18 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
+ 		dpu_core_irq_unregister_callback(phys_enc->dpu_kms,
+ 				phys_enc->irq[INTR_IDX_VSYNC]);
+ 	}
++
++	/*
++	 * Program the AVR timeout and mode before the commit that turns AVR
++	 * on. The sink's range is only known once its EDID has been read,
++	 * which may happen after the modeset that set up the timing engine.
++	 */
++	if (dpu_encoder_phys_vid_wants_avr(phys_enc) && !phys_enc->avr_on) {
++		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf,
++				&phys_enc->avr_timing, phys_enc->vrr_min_fps,
++				drm_mode_vrefresh(&phys_enc->cached_mode));
++		phys_enc->hw_intf->ops.avr_ctrl(phys_enc->hw_intf, false);
++	}
+ }
+ 
+ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+@@ -613,6 +680,12 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+ 	}
+ 
+ 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++	/* run the last frames at the nominal rate so the vsync waits are bounded */
++	if (phys_enc->avr_on) {
++		phys_enc->hw_intf->ops.avr_trigger(phys_enc->hw_intf);
++		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf, false);
++		phys_enc->avr_on = false;
++	}
+ 	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
+ 	if (dpu_encoder_phys_vid_is_master(phys_enc))
+ 		dpu_encoder_phys_inc_pending(phys_enc);
+@@ -677,6 +750,26 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
+ 		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
+ 		phys_enc->enable_state = DPU_ENC_ENABLED;
+ 	}
++
++	if (dpu_encoder_phys_vid_wants_avr(phys_enc) != phys_enc->avr_on) {
++		/* end a stretched frame so this commit latches right away */
++		if (phys_enc->avr_on)
++			phys_enc->hw_intf->ops.avr_trigger(phys_enc->hw_intf);
++		phys_enc->avr_on = !phys_enc->avr_on;
++		phys_enc->hw_intf->ops.avr_enable(phys_enc->hw_intf,
++						  phys_enc->avr_on);
++		DPU_DEBUG_VIDENC(phys_enc, "adaptive refresh %s, min %u fps\n",
++				 str_on_off(phys_enc->avr_on),
++				 phys_enc->vrr_min_fps);
++	}
++
++	/*
++	 * Arm the AVR trigger so the frame carrying this commit starts right
++	 * after the current one instead of at the AVR timeout. This covers
++	 * every flush, including async (cursor) updates.
++	 */
++	if (phys_enc->avr_on)
++		phys_enc->hw_intf->ops.avr_trigger(phys_enc->hw_intf);
+ }
+ 
+ static void dpu_encoder_phys_vid_irq_enable(struct dpu_encoder_phys *phys_enc)

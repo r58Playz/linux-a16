@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toshit Chawda <toshit.chawda@gmail.com>
+Date: Sun, 13 Dec 2026 18:40:45 -0800
+Subject: [PATCH 3/5] drm/msm/dp: expose vrr_capable on eDP
+
+Attach the vrr_capable connector property to eDP connectors. Report the
+sink as capable when it can ignore the MSA timing parameters and its
+EDID describes a refresh range more than 10 Hz wide, as i915 and amdgpu
+require.
+
+The capability is refreshed whenever the EDID is parsed on enable, and
+from detect, since the panel driver may parse the EDID after the
+capabilities were cached.
+
+Add msm_dp_vrr_min_fps() for DPU to find out whether, and down to which
+rate, it may stretch the frames of a mode. Don't allow self refresh while
+VRR is enabled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 62 ++++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/dp/dp_display.h |  1 +
+ drivers/gpu/drm/msm/dp/dp_drm.c     | 10 ++++-
+ drivers/gpu/drm/msm/msm_drv.h       |  8 ++++
+ 4 files changed, 77 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index b7853124e3b1..b0798f3a5f96 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -319,6 +319,32 @@ static int msm_dp_display_lttpr_init(struct msm_dp_display_private *dp, u8 *dpcd
+ 	return lttpr_count;
+ }
+ 
++/*
++ * Adaptive refresh needs a sink that follows the stream timing instead of
++ * the MSA (see msm_dp_ctrl_link_train()) and a usable refresh range.
++ */
++static void msm_dp_display_update_vrr_capable(struct msm_dp_display_private *dp,
++					      struct drm_connector *connector)
++{
++	const struct drm_monitor_range_info *range =
++		&connector->display_info.monitor_range;
++	bool capable;
++
++	if (!dp->msm_dp_display.is_edp)
++		return;
++
++	capable = drm_dp_sink_can_do_video_without_timing_msa(dp->panel->dpcd) &&
++		  range->min_vfreq && range->max_vfreq > range->min_vfreq + 10;
++
++	if (capable != dp->msm_dp_display.vrr_capable)
++		drm_dbg_dp(dp->drm_dev, "VRR %scapable, range %u-%u Hz\n",
++			   capable ? "" : "not ", range->min_vfreq,
++			   range->max_vfreq);
++
++	dp->msm_dp_display.vrr_capable = capable;
++	drm_connector_set_vrr_capable_property(connector, capable);
++}
++
+ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
+ {
+ 	struct drm_connector *connector = dp->msm_dp_display.connector;
+@@ -360,6 +386,8 @@ static int msm_dp_display_process_hpd_high(struct msm_dp_display_private *dp)
+ 						 connector_status_connected,
+ 						 dp->panel->dpcd,
+ 						 dp->panel->downstream_ports);
++	else
++		msm_dp_display_update_vrr_capable(dp, connector);
+ 
+ 	dp->msm_dp_display.psr_supported = dp->panel->psr_cap.version && psr_enabled;
+ 
+@@ -1211,10 +1239,16 @@ enum drm_connector_status msm_edp_bridge_detect(struct drm_bridge *bridge,
+ 	bool prepared;
+ 	int ret;
+ 
+-	/* The fixed panel's bandwidth capabilities survive power cycles. */
++	/*
++	 * The fixed panel's bandwidth capabilities survive power cycles. The
++	 * panel's EDID may have been parsed since the last probe, so refresh
++	 * the VRR capability as well.
++	 */
+ 	scoped_guard(mutex, &dp->plugged_lock) {
+-		if (dp->panel->link_caps_valid)
++		if (dp->panel->link_caps_valid) {
++			msm_dp_display_update_vrr_capable(dp, connector);
+ 			return connector_status_connected;
++		}
+ 	}
+ 
+ 	/* Discovery precedes the first modeset; do not power up in atomic check. */
+@@ -1787,6 +1821,30 @@ bool msm_dp_needs_periph_flush(const struct msm_dp *msm_dp_display,
+ 	return dp->sdp_needs_flush;
+ }
+ 
++/**
++ * msm_dp_vrr_min_fps() - lowest refresh rate adaptive refresh may use
++ * @msm_dp_display: DP display the stream is sent to
++ * @mode: mode the stream is using
++ *
++ * Returns the minimum refresh rate of a VRR capable sink, or 0 if adaptive
++ * refresh can't be used with @mode.
++ */
++u32 msm_dp_vrr_min_fps(const struct msm_dp *msm_dp_display,
++		       const struct drm_display_mode *mode)
++{
++	const struct drm_monitor_range_info *range;
++	int vrefresh = drm_mode_vrefresh(mode);
++
++	if (!msm_dp_display->vrr_capable || !msm_dp_display->connector)
++		return 0;
++
++	range = &msm_dp_display->connector->display_info.monitor_range;
++	if (vrefresh <= range->min_vfreq + 10 || vrefresh > range->max_vfreq)
++		return 0;
++
++	return range->min_vfreq;
++}
++
+ bool msm_dp_wide_bus_available(const struct msm_dp *msm_dp_display)
+ {
+ 	struct msm_dp_display_private *dp;
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index ac64c1d3227a..0922bdf30e37 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -26,6 +26,7 @@ struct msm_dp {
+ 
+ 	struct msm_dp_audio *msm_dp_audio;
+ 	bool psr_supported;
++	bool vrr_capable;
+ };
+ 
+ int msm_dp_display_get_modes(struct msm_dp *msm_dp_display);
+diff --git a/drivers/gpu/drm/msm/dp/dp_drm.c b/drivers/gpu/drm/msm/dp/dp_drm.c
+index 1d6313db559e..0971b90ffa32 100644
+--- a/drivers/gpu/drm/msm/dp/dp_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_drm.c
+@@ -223,9 +223,13 @@ static int msm_edp_bridge_atomic_check(struct drm_bridge *drm_bridge,
+ 	if (ret)
+ 		return ret;
+ 
+-	/* Match the PSR configuration applied when enabling this stream. */
++	/*
++	 * Match the PSR configuration applied when enabling this stream. Self
++	 * refresh would also stop the adaptive refresh timing.
++	 */
+ 	conn_state->self_refresh_aware = dp->psr_supported &&
+-		!state->vsc_enabled && !state->dsc_enabled;
++		!state->vsc_enabled && !state->dsc_enabled &&
++		!crtc_state->vrr_enabled;
+ 	if (crtc_state->self_refresh_active && !conn_state->self_refresh_aware)
+ 		return -EINVAL;
+ 
+@@ -477,6 +481,8 @@ struct drm_connector *msm_dp_drm_connector_init(struct msm_dp *msm_dp_display,
+ 
+ 	if (!msm_dp_display->is_edp)
+ 		drm_connector_attach_dp_subconnector_property(connector);
++	else
++		drm_connector_attach_vrr_capable_property(connector);
+ 
+ 	return connector;
+ }
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index b184bc7bdf75..2f5d1697df4a 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -358,6 +358,8 @@ void msm_dp_snapshot(struct msm_disp_state *disp_state, struct msm_dp *dp_displa
+ bool msm_dp_needs_periph_flush(const struct msm_dp *dp_display,
+ 			       const struct drm_display_mode *mode);
+ bool msm_dp_wide_bus_available(const struct msm_dp *dp_display);
++u32 msm_dp_vrr_min_fps(const struct msm_dp *dp_display,
++		       const struct drm_display_mode *mode);
+ struct drm_dsc_config *msm_dp_get_dsc_config(struct msm_dp *dp_display,
+ 					     struct drm_atomic_commit *state);
+ 
+@@ -393,6 +395,12 @@ static inline bool msm_dp_wide_bus_available(const struct msm_dp *dp_display)
+ 	return false;
+ }
+ 
++static inline u32 msm_dp_vrr_min_fps(const struct msm_dp *dp_display,
++				     const struct drm_display_mode *mode)
++{
++	return 0;
++}
++
+ static inline struct drm_dsc_config *
+ msm_dp_get_dsc_config(struct msm_dp *dp_display, struct drm_atomic_commit *state)
+ {

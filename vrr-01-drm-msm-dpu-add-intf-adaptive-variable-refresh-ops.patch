@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toshit Chawda <toshit.chawda@gmail.com>
+Date: Sun, 13 Dec 2026 18:37:17 -0800
+Subject: [PATCH 1/5] drm/msm/dpu: add INTF adaptive variable refresh ops
+
+The INTF block has had adaptive variable refresh (AVR) registers since
+DPU 5.0: once enabled, the timing engine extends the vertical blanking
+of each frame until INTF_AVR_TRIGGER is written or the frame reaches
+INTF_AVR_VTOTAL.
+
+Add ops to program the AVR timeout from the nominal and minimum refresh
+rates, select the AVR mode, enable/disable it, trigger the end of the
+blanking extension and read back whether AVR is enabled. Install them for
+DisplayPort interfaces only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c | 76 +++++++++++++++++++--
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h | 20 ++++++
+ 2 files changed, 92 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+index 3173f3838511..f3cc0bd8853c 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.c
+@@ -99,6 +99,20 @@
+ #define INTF_CFG2_DATA_HCTL_EN	BIT(4)
+ #define INTF_CFG2_DCE_DATA_COMPRESS     BIT(12)
+ 
++#define INTF_AVR_CONTROL_EN		BIT(0)
++#define INTF_AVR_MODE_ONE_SHOT		(BIT(0) | BIT(8))
++
++static u32 dpu_hw_intf_hsync_period(const struct dpu_hw_intf_timing_params *p)
++{
++	return p->hsync_pulse_width + p->h_back_porch + p->width +
++		p->h_front_porch;
++}
++
++static u32 dpu_hw_intf_vsync_period(const struct dpu_hw_intf_timing_params *p)
++{
++	return p->vsync_pulse_width + p->v_back_porch + p->height +
++		p->v_front_porch;
++}
+ 
+ static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
+ 		const struct dpu_hw_intf_timing_params *p,
+@@ -125,10 +139,8 @@ static void dpu_hw_intf_setup_timing_engine(struct dpu_hw_intf *intf,
+ 	if (intf->cap->type == INTF_DP)
+ 		dp_intf = true;
+ 
+-	hsync_period = p->hsync_pulse_width + p->h_back_porch + p->width +
+-	p->h_front_porch;
+-	vsync_period = p->vsync_pulse_width + p->v_back_porch + p->height +
+-	p->v_front_porch;
++	hsync_period = dpu_hw_intf_hsync_period(p);
++	vsync_period = dpu_hw_intf_vsync_period(p);
+ 
+ 	display_v_start = ((p->vsync_pulse_width + p->v_back_porch) *
+ 	hsync_period) + p->hsync_skew;
+@@ -606,6 +618,53 @@ static void dpu_hw_intf_program_intf_cmd_cfg(struct dpu_hw_intf *intf,
+ 	DPU_REG_WRITE(&intf->hw, INTF_CONFIG2, intf_cfg2);
+ }
+ 
++/*
++ * Adaptive variable refresh (AVR): once enabled, the timing engine holds the
++ * frame in its vertical blanking after the nominal vtotal until either
++ * INTF_AVR_TRIGGER is written or the frame reaches INTF_AVR_VTOTAL.
++ */
++static void dpu_hw_intf_setup_avr(struct dpu_hw_intf *intf,
++				  const struct dpu_hw_intf_timing_params *p,
++				  u32 min_fps, u32 default_fps)
++{
++	u32 hsync_period = dpu_hw_intf_hsync_period(p);
++	u32 vsync_period = dpu_hw_intf_vsync_period(p);
++	u32 vsync_period_slow = vsync_period;
++
++	if (min_fps && default_fps > min_fps)
++		vsync_period_slow += mult_frac(vsync_period, default_fps - min_fps,
++					       min_fps);
++
++	DPU_REG_WRITE(&intf->hw, INTF_AVR_VTOTAL,
++		      vsync_period_slow * hsync_period);
++}
++
++static void dpu_hw_intf_avr_ctrl(struct dpu_hw_intf *intf, bool one_shot)
++{
++	DPU_REG_WRITE(&intf->hw, INTF_AVR_MODE,
++		      one_shot ? INTF_AVR_MODE_ONE_SHOT : 0);
++}
++
++static void dpu_hw_intf_avr_enable(struct dpu_hw_intf *intf, bool enable)
++{
++	DPU_REG_WRITE(&intf->hw, INTF_AVR_CONTROL,
++		      enable ? INTF_AVR_CONTROL_EN : 0);
++	/* make sure the state change reaches the hardware before continuing */
++	wmb();
++}
++
++static void dpu_hw_intf_avr_trigger(struct dpu_hw_intf *intf)
++{
++	DPU_REG_WRITE(&intf->hw, INTF_AVR_TRIGGER, 0x1);
++	/* the trigger has to land before any subsequent wait for vsync */
++	wmb();
++}
++
++static bool dpu_hw_intf_avr_is_enabled(struct dpu_hw_intf *intf)
++{
++	return DPU_REG_READ(&intf->hw, INTF_AVR_CONTROL) & INTF_AVR_CONTROL_EN;
++}
++
+ /**
+  * dpu_hw_intf_init() - Initializes the INTF driver for the passed
+  * interface catalog entry.
+@@ -652,6 +711,15 @@ struct dpu_hw_intf *dpu_hw_intf_init(struct drm_device *dev,
+ 	if (mdss_rev->core_major_ver >= 5)
+ 		c->ops.bind_pingpong_blk = dpu_hw_intf_bind_pingpong_blk;
+ 
++	/* AVR has been present on INTF blocks since DPU 5.0 */
++	if (mdss_rev->core_major_ver >= 5 && cfg->type == INTF_DP) {
++		c->ops.setup_avr = dpu_hw_intf_setup_avr;
++		c->ops.avr_ctrl = dpu_hw_intf_avr_ctrl;
++		c->ops.avr_enable = dpu_hw_intf_avr_enable;
++		c->ops.avr_trigger = dpu_hw_intf_avr_trigger;
++		c->ops.avr_is_enabled = dpu_hw_intf_avr_is_enabled;
++	}
++
+ 	/* INTF TE is only for DSI interfaces */
+ 	if (mdss_rev->core_major_ver >= 5 && cfg->type == INTF_DSI) {
+ 		WARN_ON(!cfg->intr_tear_rd_ptr);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+index badd26305fc9..144121e4d1a7 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_intf.h
+@@ -76,6 +76,12 @@ struct dpu_hw_intf_cmd_mode_cfg {
+  * @vsync_sel:                  Select vsync signal for tear-effect configuration
+  * @disable_autorefresh:        Disable autorefresh if enabled
+  * @program_intf_cmd_cfg:       Program the DPU to interface datapath for command mode
++ * @setup_avr:                  Program the longest frame (AVR timeout) for adaptive
++ *                              variable refresh from the nominal and minimum rates
++ * @avr_ctrl:                   Select continuous or one-shot AVR mode
++ * @avr_enable:                 Enable/disable AVR (vertical blanking extension)
++ * @avr_trigger:                End the current vertical blanking extension
++ * @avr_is_enabled:             Read back whether AVR is enabled; safe in atomic context
+  */
+ struct dpu_hw_intf_ops {
+ 	void (*setup_timing_gen)(struct dpu_hw_intf *intf,
+@@ -112,6 +118,20 @@ struct dpu_hw_intf_ops {
+ 
+ 	void (*program_intf_cmd_cfg)(struct dpu_hw_intf *intf,
+ 				     struct dpu_hw_intf_cmd_mode_cfg *cmd_mode_cfg);
++
++	// Adaptive variable refresh
++
++	void (*setup_avr)(struct dpu_hw_intf *intf,
++			  const struct dpu_hw_intf_timing_params *p,
++			  u32 min_fps, u32 default_fps);
++
++	void (*avr_ctrl)(struct dpu_hw_intf *intf, bool one_shot);
++
++	void (*avr_enable)(struct dpu_hw_intf *intf, bool enable);
++
++	void (*avr_trigger)(struct dpu_hw_intf *intf);
++
++	bool (*avr_is_enabled)(struct dpu_hw_intf *intf);
+ };
+ 
+ struct dpu_hw_intf {

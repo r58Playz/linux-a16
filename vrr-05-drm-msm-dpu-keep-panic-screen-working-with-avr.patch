@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Toshit Chawda <toshit.chawda@gmail.com>
+Date: Sun, 13 Dec 2026 18:41:56 -0800
+Subject: [PATCH 5/5] drm/msm/dpu: keep the panic screen working with adaptive
+ refresh
+
+With AVR enabled, a frame only ends at the AVR trigger or at the AVR
+timeout, which is 33 ms at 30 Hz. The panic handler polls for the
+outstanding commit to latch for 20 ms only, and a panic may interrupt a
+commit before it armed the trigger. The panic frame itself would also
+wait for the timeout.
+
+Trigger AVR before polling and raise the timeout so it covers a stretched
+frame. After flushing the panic frame, trigger it and turn AVR off so the
+panic screen shows up at the next frame and keeps refreshing at the
+nominal rate.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c | 27 ++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c
+index f42b145e158e..8e70d3981199 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_panic.c
+@@ -23,7 +23,8 @@
+ #define A16_PANIC_PITCH		(A16_PANIC_WIDTH * 4)
+ #define A16_PANIC_SIZE		(A16_PANIC_PITCH * A16_PANIC_HEIGHT)
+ /* Allow a submitted update to latch across one 60 Hz refresh. */
+-#define A16_PANIC_FLUSH_TIMEOUT_US	20000
++/* Covers a frame stretched by adaptive refresh down to 30 Hz, plus margin. */
++#define A16_PANIC_FLUSH_TIMEOUT_US	50000
+ 
+ static bool dpu_panic_enabled = true;
+ module_param_named(dpu_panic, dpu_panic_enabled, bool, 0444);
+@@ -360,6 +361,21 @@ void dpu_panic_submit(struct dpu_encoder_phys *phys)
+ 	raw_spin_unlock_irqrestore(&panic->lock, flags);
+ }
+ 
++/*
++ * With adaptive refresh, a frame lasts until the AVR trigger or the AVR
++ * timeout. End the current frame so pending flushes latch right away; the
++ * commit that armed the trigger may have been interrupted before doing so.
++ */
++static void dpu_panic_avr_trigger(struct dpu_hw_intf *intf, bool disable)
++{
++	if (!intf->ops.avr_is_enabled || !intf->ops.avr_is_enabled(intf))
++		return;
++
++	intf->ops.avr_trigger(intf);
++	if (disable)
++		intf->ops.avr_enable(intf, false);
++}
++
+ int dpu_panic_get_scanout_buffer(struct drm_plane *plane, struct drm_scanout_buffer *sb)
+ {
+ 	struct dpu_panic *panic = dpu_panic_plane_kms(plane)->panic;
+@@ -375,6 +391,8 @@ int dpu_panic_get_scanout_buffer(struct drm_plane *plane, struct drm_scanout_buf
+ 	if (!status.is_en)
+ 		return -ENODEV;
+ 
++	dpu_panic_avr_trigger(state->intf, false);
++
+ 	/*
+ 	 * The commit has been submitted. Video-mode hardware can latch it
+ 	 * without the commit thread or a vblank IRQ handler running.
+@@ -445,6 +463,13 @@ void dpu_panic_flush(struct drm_plane *plane)
+ 
+ 	/* Latch the source pipes and any mixer changes in one video frame. */
+ 	dpu_hw_ctl_flush_panic(state->ctl, state->flush_mask);
++
++	/*
++	 * Show the panic screen at the next frame and keep refreshing it at
++	 * the nominal rate from then on.
++	 */
++	if (state->intf)
++		dpu_panic_avr_trigger(state->intf, true);
+ }
+ 
+ #if IS_ENABLED(CONFIG_DRM_PANIC)

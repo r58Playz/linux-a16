@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=32
+pkgrel=34
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -64,6 +64,11 @@ _patches=(
   0002-media-iris-allow-larger-capture-buffer-pools-on-HFI-.patch
   0004-media-iris-Preserve-timestamps-on-error-buffers.patch
   0005-media-iris-Recycle-decoder-buffers-for-non-display-p.patch
+  vrr-01-drm-msm-dpu-add-intf-adaptive-variable-refresh-ops.patch
+  vrr-02-drm-msm-dp-let-edp-sinks-ignore-msa-timing.patch
+  vrr-03-drm-msm-dp-expose-vrr-capable-on-edp.patch
+  vrr-04-drm-msm-dpu-drive-adaptive-refresh-from-vrr-enabled.patch
+  vrr-05-drm-msm-dpu-keep-panic-screen-working-with-avr.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -128,6 +133,11 @@ sha256sums=(
   5dac7cfa8a0fbf6f33428cfa7c43da02b6ebb75a05b93fbffdc7dcfff87ab0dc
   75321dfa1731fcebcc171129e6f290ff6dd97b244ff087b25357673f9696ca52
   f8cf222758c711a3589e76d49bf9d6bdb83c16365890b6e3aa9890aae3dc17f2
+  cb3e9a68239fcaca3c5b44a5379c60a35896e808a89951aff3fbe697665ae10a
+  819acc5d792e3156c828630ba85324988a5248d06573f7cdbd0f856c59e1c161
+  1f90bf3dc48b1b3504d0a0294bc04843305113790f2417d64f56d87fa8af9bab
+  fd58971a5fac477bdd02785726d38a216c3d9a1890103807676b3f6b41d3b1a5
+  827e86c2d4d68a918b553b618d068616428c2ff32eb0e721a98c93935180476e
 )
 
 prepare() {
