@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=30
+pkgrel=32
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -59,6 +59,7 @@ _patches=(
   pcie-recalib-03-pci-qcom-recalibrate-the-phy-on-temperature-drift.patch
   pcie-recalib-04-arm64-dts-qcom-glymur-describe-the-pcie-thermal-inpu.patch
   pcie-recalib-05-local-pci-qcom-wait-for-the-recalibration-speed-switch.patch
+  pcie-recalib-06-local-pci-qcom-crit-breadcrumbs.patch
   0001-media-iris-support-decode-order-output-on-HFI-gen2.patch
   0002-media-iris-allow-larger-capture-buffer-pools-on-HFI-.patch
   0004-media-iris-Preserve-timestamps-on-error-buffers.patch
@@ -76,7 +77,7 @@ sha256sums=(
   7302a2150d7babc08be890afdeb6f35b38078cd482b6400af9417de14b196987
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
-  7d788afff48573159885cc2c8f83d426f6bb4a1edb96e0c6a5a29344f9f8b040
+  0debb3209244c253d937af7dec3fd46bd1649adf4f6a2acc2ec36ba61944ff1d
   1a133b3cd136b91501ec4164e1a332f5e027df4e7b0541714a73e42ecdb7efdd
   23787ed6778707c11aef3e08e8b45b3c6b694dbfd7ef4de325c0eb4a29842762
   790183926d1c0c9772c3ada95a3f3470743e5a40c9888e4464386bf4b7def6fe
@@ -122,6 +123,7 @@ sha256sums=(
   46821748dcd2e2bd6b8ef62bf0da928213db10edf8806301b21b925cdbf998f4
   d4be6e837ef9082d8f60d90f2fa162e8f2f626fe0eb813c71cfdfa9ec4a8462c
   ef7bd04b30b16b626a250f6b4da033fd6d2ced0135b162d4324eb17e559b7821
+  91782cd27467f3f8f21bb0fac4b4299542ca9787bf34bfb1c0cf0ccd968a1e23
   21295e18c7fb35deddde90a03742d73a7e8edc7808123ed3ce7831d35d5116bd
   5dac7cfa8a0fbf6f33428cfa7c43da02b6ebb75a05b93fbffdc7dcfff87ab0dc
   75321dfa1731fcebcc171129e6f290ff6dd97b244ff087b25357673f9696ca52

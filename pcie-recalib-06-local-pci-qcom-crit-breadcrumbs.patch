@@ -1,0 +1,50 @@
+From: Toshit Chawda
+Subject: [PATCH] LOCAL: PCI: qcom: log recalibration steps at CRIT for crash triage
+
+Random hard resets leave nothing behind but the journal. journald syncs
+CRIT messages to disk immediately, so log each recalibration step at CRIT
+and wait before touching the link, so the last step taken before a reset
+survives in the journal.
+
+Debug only; drop once the reset is understood.
+---
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -1961,6 +1961,16 @@
+ 		 */
+ 		if (speed >= PCIE_SPEED_8_0GT) {
+ 			/*
++			 * Debug breadcrumb: journald syncs CRIT messages to disk
++			 * at once. Give it time to do so while the link (and so
++			 * the NVMe holding the journal) is still up, so this line
++			 * survives a hard reset during the recalibration.
++			 */
++			dev_crit(dev, "recalib: start, link at %s, stepping down to 2.5 GT/s\n",
++				 pci_speed_string(port->subordinate->cur_bus_speed));
++			msleep(500);
++
++			/*
+ 			 * The step down can return, also with -EAGAIN, before
+ 			 * the link has left its old speed. Restoring the speed
+ 			 * at that point leaves the link at 2.5 GT/s, so wait
+@@ -1975,6 +1985,10 @@
+ 			if (ret)
+ 				dev_err(dev, "Link did not step down to 2.5 GT/s: %d\n", ret);
+ 
++			dev_crit(dev, "recalib: stepped down (%d), link at %s, restoring %s\n",
++				 ret, pci_speed_string(port->subordinate->cur_bus_speed),
++				 pci_speed_string(speed));
++
+ 			/*
+ 			 * The device below may not be able to train to the
+ 			 * original Target Link Speed, which is reported as
+@@ -2006,6 +2020,9 @@
+ 			else
+ 				dev_info(dev, "Recalibrated the PHY, link is at %s\n",
+ 					 pci_speed_string(port->subordinate->cur_bus_speed));
++
++			dev_crit(dev, "recalib: done (%d), link at %s\n", ret,
++				 pci_speed_string(port->subordinate->cur_bus_speed));
+ 		}
+ 
+ 		/*
