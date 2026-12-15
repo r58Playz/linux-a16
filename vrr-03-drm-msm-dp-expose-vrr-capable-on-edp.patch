@@ -16,14 +16,33 @@ Add msm_dp_vrr_min_fps() for DPU to find out whether, and down to which
 rate, it may stretch the frames of a mode. Don't allow self refresh while
 VRR is enabled.
 
+With adaptive refresh, a frame can last up to 1/min_vfreq, 33 ms for a
+30 Hz sink. Raise the timeout for pushing the idle pattern at the end of
+the current frame from 30 ms to 70 ms, so it covers a stretched frame.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c    |  3 +-
  drivers/gpu/drm/msm/dp/dp_display.c | 62 ++++++++++++++++++++++++++++-
  drivers/gpu/drm/msm/dp/dp_display.h |  1 +
  drivers/gpu/drm/msm/dp/dp_drm.c     | 10 ++++-
  drivers/gpu/drm/msm/msm_drv.h       |  8 ++++
- 4 files changed, 77 insertions(+), 4 deletions(-)
+ 5 files changed, 79 insertions(+), 5 deletions(-)
 
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 76f13cdffbb4..a462e19408cd 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -31,7 +31,8 @@
+ #define POLLING_TIMEOUT_US			10000
+ 
+ #define DP_KHZ_TO_HZ 1000
+-#define IDLE_PATTERN_COMPLETION_TIMEOUT_JIFFIES	(30 * HZ / 1000) /* 30 ms */
++/* covers a frame stretched by adaptive refresh down to 30 Hz */
++#define IDLE_PATTERN_COMPLETION_TIMEOUT_JIFFIES	(70 * HZ / 1000) /* 70 ms */
+ #define PSR_OPERATION_COMPLETION_TIMEOUT_JIFFIES       (300 * HZ / 1000) /* 300 ms */
+ #define WAIT_FOR_VIDEO_READY_TIMEOUT_JIFFIES (HZ / 2)
+ 
 diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
 index b7853124e3b1..b0798f3a5f96 100644
 --- a/drivers/gpu/drm/msm/dp/dp_display.c

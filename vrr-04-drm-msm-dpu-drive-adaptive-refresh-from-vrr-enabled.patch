@@ -9,9 +9,10 @@ stretched vertical blanking down to a minimum refresh rate, enable AVR
 on the video mode INTF:
 
  - Program the AVR timeout to the minimum rate and select continuous mode
-   before the commit that turns AVR on. The sink's range is looked up on
-   every kickoff, as it is only known once the EDID has been parsed,
-   which may be after the modeset.
+   before the commit that turns AVR on or off, and include the INTF in
+   that commit's flush, as the AVR configuration is double buffered. The
+   sink's range is looked up on every kickoff, as it is only known once
+   the EDID has been parsed, which may be after the modeset.
  - Enable or disable AVR after the CTL flush and arm the AVR trigger on
    every kickoff, so each commit starts a new frame right after the
    current one instead of at the timeout.
@@ -32,11 +33,11 @@ IRQ following the kickoff before reporting the commit as done.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      |  8 ++
- drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 31 +++++-
- .../gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h  | 32 ++++++
- .../drm/msm/disp/dpu1/dpu_encoder_phys_vid.c  | 97 ++++++++++++++++++-
- 4 files changed, 165 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c      |   8 ++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   |  31 ++++-
+ .../gpu/drm/msm/disp/dpu1/dpu_encoder_phys.h  |  32 +++++
+ .../drm/msm/disp/dpu1/dpu_encoder_phys_vid.c  | 112 +++++++++++++++++-
+ 4 files changed, 177 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
 index b3d8fabda5ef..3efa18e9e425 100644
@@ -176,7 +177,7 @@ index 61b22d949454..713fff50593d 100644
  {
  	atomic_inc_return(&phys->pending_ctlstart_cnt);
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
-index 6eca56438701..aad16ab57dde 100644
+index 6eca56438701..c72052c697b4 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 @@ -15,6 +15,8 @@
@@ -276,37 +277,57 @@ index 6eca56438701..aad16ab57dde 100644
  static void dpu_encoder_phys_vid_prepare_for_kickoff(
  		struct dpu_encoder_phys *phys_enc)
  {
-@@ -570,6 +621,10 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
+@@ -570,14 +621,15 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
  	drm_enc = phys_enc->parent;
  
  	ctl = phys_enc->hw_ctl;
+-	if (!ctl->ops.wait_reset_status)
+-		return;
 +
 +	/* sampled before the flush, see dpu_encoder_phys_vid_commit_done() */
 +	phys_enc->kickoff_vblank_cnt = atomic_read(&phys_enc->vblank_handled_cnt);
-+
- 	if (!ctl->ops.wait_reset_status)
- 		return;
  
-@@ -585,6 +640,18 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
+ 	/*
+ 	 * hw supports hardware initiated ctl reset, so before we kickoff a new
+ 	 * frame, need to check and wait for hw initiated ctl reset completion
+ 	 */
+-	rc = ctl->ops.wait_reset_status(ctl);
++	rc = ctl->ops.wait_reset_status ? ctl->ops.wait_reset_status(ctl) : 0;
+ 	if (rc) {
+ 		DPU_ERROR_VIDENC(phys_enc, "ctl %d reset failure: %d\n",
+ 				ctl->idx, rc);
+@@ -585,6 +637,30 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
  		dpu_core_irq_unregister_callback(phys_enc->dpu_kms,
  				phys_enc->irq[INTR_IDX_VSYNC]);
  	}
++
++	if (dpu_encoder_phys_vid_wants_avr(phys_enc) == phys_enc->avr_on)
++		return;
 +
 +	/*
 +	 * Program the AVR timeout and mode before the commit that turns AVR
 +	 * on. The sink's range is only known once its EDID has been read,
 +	 * which may happen after the modeset that set up the timing engine.
 +	 */
-+	if (dpu_encoder_phys_vid_wants_avr(phys_enc) && !phys_enc->avr_on) {
++	if (!phys_enc->avr_on) {
 +		phys_enc->hw_intf->ops.setup_avr(phys_enc->hw_intf,
 +				&phys_enc->avr_timing, phys_enc->vrr_min_fps,
 +				drm_mode_vrefresh(&phys_enc->cached_mode));
 +		phys_enc->hw_intf->ops.avr_ctrl(phys_enc->hw_intf, false);
 +	}
++
++	/*
++	 * The AVR configuration is double buffered and only latches with an
++	 * INTF flush. Without it the timeout isn't applied and a frame is
++	 * held until the next commit, however long that takes.
++	 */
++	if (!dpu_encoder_phys_vid_needs_single_flush(phys_enc) ||
++	    dpu_encoder_phys_vid_is_master(phys_enc))
++		ctl->ops.update_pending_flush_intf(ctl, phys_enc->hw_intf->idx);
  }
  
  static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
-@@ -613,6 +680,12 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
+@@ -613,6 +689,12 @@ static void dpu_encoder_phys_vid_disable(struct dpu_encoder_phys *phys_enc)
  	}
  
  	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
@@ -319,7 +340,7 @@ index 6eca56438701..aad16ab57dde 100644
  	phys_enc->hw_intf->ops.enable_timing(phys_enc->hw_intf, 0);
  	if (dpu_encoder_phys_vid_is_master(phys_enc))
  		dpu_encoder_phys_inc_pending(phys_enc);
-@@ -677,6 +750,26 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
+@@ -677,6 +759,26 @@ static void dpu_encoder_phys_vid_handle_post_kickoff(
  		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
  		phys_enc->enable_state = DPU_ENC_ENABLED;
  	}
