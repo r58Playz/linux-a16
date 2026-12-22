@@ -1,0 +1,22 @@
+Subject: [PATCH] arm64: dts: qcom: glymur-asus-zenbook-a16: don't wake from the EC
+
+The EC interrupt reports fan, thermal, charger and hotkey events. As a
+wakeup source, any of them ends s2idle, and an event that repeats every
+second makes suspend impossible. That happened with stale fan trip points.
+
+The vendor ACPI tables declare this GPIO as Exclusive, not ExclusiveAndWake,
+and the driver does nothing with the events beyond logging them. The lid
+and the power button have their own wakeup interrupts.
+---
+diff --git a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+--- a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
++++ b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+@@ -681,8 +681,6 @@
+ 		pinctrl-names = "default";
+ 
+ 		#thermal-sensor-cells = <1>;
+-
+-		wakeup-source;
+ 	};
+ };
+ 

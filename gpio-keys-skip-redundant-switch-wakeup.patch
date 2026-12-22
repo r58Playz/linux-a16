@@ -1,0 +1,67 @@
+Input: gpio-keys - do not arm redundant wakeup for switches
+
+A lid switch described with wakeup-event-action = EV_ACT_DEASSERTED can
+only wake the system by going from closed to open. When the system is
+suspended with the lid already open, arming the wake edge is pointless,
+but on Qualcomm SoCs the PDC reports an edge on the line when the SoC
+leaves deep idle (CXPC), so the machine wakes by itself seconds after
+every lid-open suspend. Skip enabling the wakeup in that case. The
+switch state is reported again on resume.
+
+--- a/drivers/input/keyboard/gpio_keys.c	2026-12-17 21:13:21.788942682 -0800
++++ b/drivers/input/keyboard/gpio_keys.c	2026-12-17 21:13:21.797633223 -0800
+@@ -938,11 +938,45 @@
+ 	return 0;
+ }
+ 
++/*
++ * A switch that only wakes the system on one transition cannot do so while it
++ * already rests in the post-transition state: the opposite transition has to
++ * happen first. On some SoCs the always-on interrupt hardware still reports
++ * an edge on such a line when the SoC leaves deep idle (seen as a lid switch
++ * waking the system a few seconds after every suspend with the lid open), so
++ * do not arm the wakeup in that case. The state is re-read on resume.
++ */
++static bool gpio_keys_switch_wake_is_redundant(struct gpio_button_data *bdata)
++{
++	const struct gpio_keys_button *button = bdata->button;
++	int state;
++
++	if (button->type != EV_SW || !bdata->gpiod)
++		return false;
++
++	switch (button->wakeup_event_action) {
++	case EV_ACT_ASSERTED:
++	case EV_ACT_DEASSERTED:
++		break;
++	default:
++		return false;
++	}
++
++	state = gpiod_get_value_cansleep(bdata->gpiod);
++	if (state < 0)
++		return false;
++
++	return !!state == (button->wakeup_event_action == EV_ACT_DEASSERTED ? 0 : 1);
++}
++
+ static int __maybe_unused
+ gpio_keys_button_enable_wakeup(struct gpio_button_data *bdata)
+ {
+ 	int error;
+ 
++	if (gpio_keys_switch_wake_is_redundant(bdata))
++		return 0;
++
+ 	error = enable_irq_wake(bdata->irq);
+ 	if (error) {
+ 		dev_err(bdata->input->dev.parent,
+@@ -1022,7 +1056,7 @@
+ err_out:
+ 	while (i--) {
+ 		bdata = &ddata->data[i];
+-		if (bdata->button->wakeup)
++		if (irqd_is_wakeup_set(irq_get_irq_data(bdata->irq)))
+ 			gpio_keys_button_disable_wakeup(bdata);
+ 		bdata->suspended = false;
+ 	}

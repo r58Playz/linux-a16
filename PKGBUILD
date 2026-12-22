@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=35
+pkgrel=39
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -49,6 +49,9 @@ _patches=(
   qcom-pmic-glink-optional-pdr.patch
   rtc-qcom-pmic-gio.patch
   asus-glymur-ec-a16-fan-pwm.patch
+  asus-glymur-ec-exit-standby-on-probe.patch
+  asus-glymur-ec-reset-fan-trips-on-probe.patch
+  dts-a16-ec-no-wakeup.patch
   hid-asus-zenbook-a16-keyboard-fn-lock.patch
   soundwire-qcom-disable-interrupt-before-gating-clock.patch
   soundwire-qcom-wait-for-link-stop-before-gating-clock.patch
@@ -69,6 +72,8 @@ _patches=(
   vrr-03-drm-msm-dp-expose-vrr-capable-on-edp.patch
   vrr-04-drm-msm-dpu-drive-adaptive-refresh-from-vrr-enabled.patch
   vrr-05-drm-msm-dpu-keep-panic-screen-working-with-avr.patch
+  gpio-keys-skip-redundant-switch-wakeup.patch
+  remoteproc-qcom-q6v5-crit-fatal.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -79,7 +84,7 @@ source=(
 )
 sha256sums=(
   bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
-  7302a2150d7babc08be890afdeb6f35b38078cd482b6400af9417de14b196987
+  d34e1b9e799aa8de1e6c3879c42add1842127c4706a2ab9bfdfad01895a1324b
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
   0debb3209244c253d937af7dec3fd46bd1649adf4f6a2acc2ec36ba61944ff1d
@@ -118,6 +123,9 @@ sha256sums=(
   8775011b7d54b85aac9d91168d95c209856957d42315a6e7e9d829e27eb3ce40
   2a200ad4f491d4d578967a7821aeb19602a2dcff2f78d53f27780ca43f28ca86
   c90f8b8fd4db7031f3bdb73b1229af2815c7f3ee3f48f888c3ee3fd7ea551a4f
+  f5843ccb62ff570ef530ce97c369cbde7135c979ed8872f0e4f9e8c81b8c70c5
+  664044cac47f244f2eb0de3ee1edf4154c0c7bb38031c7196a2261462596ac25
+  31935ba24f865e844bbb4330d12d12491890a3c498a52be356326315ad725273
   7091fc369349aa97bba8d758577c1891f46ce1618c559ed81cfeb6509da19826
   f315d0e2985dc306821f7f2e63d13846bdce40d9a6f8831f93baf28f96af4973
   90b1b8948aaf662361a154d629440adb5fae3b133524f39b26e4c4c68d1c4ad8
@@ -138,6 +146,8 @@ sha256sums=(
   7eb316cbfbcb67e6cce35f28a50f32399e2a4603bfcadf52271c4cfcc8fe2e21
   f590ebedd5998e2f749306849c14d06e9f768273fb416b4fc6fcf6087b2a77d7
   827e86c2d4d68a918b553b618d068616428c2ff32eb0e721a98c93935180476e
+  a1f8583698566c854cd5cfb221c91a27a59b4806054a46fc6d3af899fe538213
+  9cd6a670a4671dc001debad1942125739ed620d90fc49f974d14a7a77003d298
 )
 
 prepare() {

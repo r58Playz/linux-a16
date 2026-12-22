@@ -1,0 +1,74 @@
+Subject: [PATCH] platform: arm64: asus-glymur-ec: reset fan trip points on probe
+
+The EC keeps an RPM window per fan and raises a fan status event (0xdb)
+about once a second while the fan is outside it. Windows programs the
+window through the ACPI FAN0 _DSM. Linux never does, so a window left over
+from an earlier boot stays in effect across a warm reboot.
+
+On a Zenbook A16 (UX3607OA) with both fans stopped, the event fired once a
+second. The EC interrupt is a wakeup source, so every s2idle suspend ended
+in under a second, 2003 times in one night. Writing the default window (low
+0, high 0xffff) for fan 1 by hand stopped the events at once.
+
+Write the default window for both fans on probe, before requesting the
+interrupt. Applies on top of asus-glymur-ec-exit-standby-on-probe.patch.
+---
+--- a/drivers/platform/arm64/asus-glymur-ec.c
++++ b/drivers/platform/arm64/asus-glymur-ec.c
+@@ -52,6 +52,9 @@
+ #define ASUS_QCOM_EC_MODERN_STANDBY_ENTER	0x07
+ #define ASUS_QCOM_EC_MODERN_STANDBY_EXIT	0x08
+ 
++#define ASUS_QCOM_EC_FAN_TRIP_CMD	0x25
++ #define ASUS_QCOM_EC_FAN_TRIP_LEN	4
++
+ /* ASUS-specific registers (secondary device @ 0x5b) */
+ #define ASUS_EC_SUBDEV_ADDR		0x5b
+ 
+@@ -373,6 +376,32 @@
+ 	return 0;
+ }
+ 
++/*
++ * The EC raises ASUS_EC_EVT_FAN_STATUS about once a second for as long as a fan
++ * is outside its RPM window. Restore the window the EC resets to, which never
++ * triggers. Do not read it back: the firmware seems to treat a read as a write.
++ */
++static int asus_ec_reset_fan_trips(struct asus_ec *ec)
++{
++	int fan, ret;
++
++	guard(mutex)(&ec->lock);
++
++	for (fan = 1; fan <= ASUS_EC_FAN_COUNT; fan++) {
++		/* Fan number, length, then low and high RPM, LSB first */
++		const u8 buf[] = {
++			fan, ASUS_QCOM_EC_FAN_TRIP_LEN, 0x00, 0x00, 0xff, 0xff,
++		};
++
++		ret = asus_qcom_ec_write(ec, ASUS_QCOM_EC_FAN_TRIP_CMD,
++					 buf, sizeof(buf));
++		if (ret < 0)
++			return ret;
++	}
++
++	return 0;
++}
++
+ static int asus_ec_set_fan_pwm(struct asus_ec *ec, int channel, u8 pwm)
+ {
+ 	int ret;
+@@ -767,6 +796,13 @@
+ 	if (ret < 0)
+ 		dev_warn(dev, "Failed to exit EC standby on probe: %d\n", ret);
+ 
++	/* Only known to be safe on the A16 */
++	if (device_is_compatible(dev, "asus,zenbook-a16-ux3607oa-ec")) {
++		ret = asus_ec_reset_fan_trips(ec);
++		if (ret < 0)
++			dev_warn(dev, "Failed to reset fan trip points: %d\n", ret);
++	}
++
+ 	ec->kbd_led.name = "asus::kbd_backlight";
+ 	ec->kbd_led.max_brightness = ASUS_EC_KBD_MAX_BRIGHTNESS;
+ 	ec->kbd_led.brightness_set_blocking = asus_ec_kbd_led_set;

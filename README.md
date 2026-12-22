@@ -22,6 +22,11 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - add pmic throttle associations
 - enable video decoder and patch so that [qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver) works
 - VRR (adaptive sync) on the eDP panel (30-120 Hz) using the DPU INTF AVR hardware; eDP sink ignores MSA timing, `vrr_capable` exposed, panic screen still works with VRR on (5 patches, claude opus 5.5)
+- workaround lid-open suspends resuming immediately with pull up fix
+- reset EC fan trip points on probe (constantly sends events otherwise)
+- don't use the EC interrupt as a wakeup source
+- log remoteproc watchdog/fatal errors at critical priority so journald syncs them before a TrustZone reset (crash debugging)
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor
+- crash-state-log.py - used to log state right before random crash
