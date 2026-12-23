@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=39
+pkgrel=42
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -67,6 +67,8 @@ _patches=(
   0002-media-iris-allow-larger-capture-buffer-pools-on-HFI-.patch
   0004-media-iris-Preserve-timestamps-on-error-buffers.patch
   0005-media-iris-Recycle-decoder-buffers-for-non-display-p.patch
+  0006-media-iris-release-firmware-metadata.patch
+  0007-media-iris-add-stateless-DX-mode.patch
   vrr-01-drm-msm-dpu-add-intf-adaptive-variable-refresh-ops.patch
   vrr-02-drm-msm-dp-let-edp-sinks-ignore-msa-timing.patch
   vrr-03-drm-msm-dp-expose-vrr-capable-on-edp.patch
@@ -74,6 +76,7 @@ _patches=(
   vrr-05-drm-msm-dpu-keep-panic-screen-working-with-avr.patch
   gpio-keys-skip-redundant-switch-wakeup.patch
   remoteproc-qcom-q6v5-crit-fatal.patch
+  dummycon-keep-size-on-takeover.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -84,7 +87,7 @@ source=(
 )
 sha256sums=(
   bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
-  d34e1b9e799aa8de1e6c3879c42add1842127c4706a2ab9bfdfad01895a1324b
+  ec2b8aacfe31f0a23da38bb7733df1c9b455820876ac7744469f44b501e3f7c9
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
   0debb3209244c253d937af7dec3fd46bd1649adf4f6a2acc2ec36ba61944ff1d
@@ -141,6 +144,8 @@ sha256sums=(
   5dac7cfa8a0fbf6f33428cfa7c43da02b6ebb75a05b93fbffdc7dcfff87ab0dc
   75321dfa1731fcebcc171129e6f290ff6dd97b244ff087b25357673f9696ca52
   f8cf222758c711a3589e76d49bf9d6bdb83c16365890b6e3aa9890aae3dc17f2
+  1a9b69600e0346b469e6a91f1527ea34011b793555838e60303638de6616db4a
+  2f6cfaea8f6e63b674c95530bde231f56d43ea10a3fbb414a092df9ebb303b09
   cb3e9a68239fcaca3c5b44a5379c60a35896e808a89951aff3fbe697665ae10a
   819acc5d792e3156c828630ba85324988a5248d06573f7cdbd0f856c59e1c161
   7eb316cbfbcb67e6cce35f28a50f32399e2a4603bfcadf52271c4cfcc8fe2e21
@@ -148,6 +153,7 @@ sha256sums=(
   827e86c2d4d68a918b553b618d068616428c2ff32eb0e721a98c93935180476e
   a1f8583698566c854cd5cfb221c91a27a59b4806054a46fc6d3af899fe538213
   9cd6a670a4671dc001debad1942125739ed620d90fc49f974d14a7a77003d298
+  71ec5dd10b5899ec8f24a78c8db26971fd4843d6949c364dfeadbe2896e82efd
 )
 
 prepare() {

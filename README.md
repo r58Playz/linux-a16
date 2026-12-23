@@ -21,11 +21,14 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - add gpu current limits
 - add pmic throttle associations
 - enable video decoder and patch so that [qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver) works
+- stateless (DX mode, as on Windows) video decoder and encoder in iris, `iris-dx-dec` and `iris-dx-enc`, for libva-v4l2 (claude opus 5.6). The stateful nodes stay, but only one kind works at a time. to disable: `qcom_iris.dx=0`. Generated: `make kernel-patches` in libva-v4l2's tools/iris-dx-probe
+- fix iris leaking secure memory at every firmware load
 - VRR (adaptive sync) on the eDP panel (30-120 Hz) using the DPU INTF AVR hardware; eDP sink ignores MSA timing, `vrr_capable` exposed, panic screen still works with VRR on (5 patches, claude opus 5.5)
 - workaround lid-open suspends resuming immediately with pull up fix
 - reset EC fan trip points on probe (constantly sends events otherwise)
 - don't use the EC interrupt as a wakeup source
 - log remoteproc watchdog/fatal errors at critical priority so journald syncs them before a TrustZone reset (crash debugging)
+- keep the console size when switching from efifb to msm, so the LUKS prompt isn't cut off at 80 columns (claude opus 5.6)
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor

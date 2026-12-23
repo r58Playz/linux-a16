@@ -1,0 +1,29 @@
+dummycon: keep the console size when taking over from another driver
+
+When a DRM driver replaces the firmware framebuffer, fbcon unbinds and
+dummycon takes over until the new framebuffer registers. dummycon then
+resized every console to its Kconfig size, 80x25 by default, which cut
+off all text past column 80 before the next fbcon could show it again.
+On this machine that truncated the LUKS prompt, printed about 100 ms
+before msm removes efifb.
+
+Nothing is displayed on dummycon, so keep the size set by the previous
+driver. The next driver resizes the console if it needs to.
+
+--- a/drivers/video/console/dummycon.c
++++ b/drivers/video/console/dummycon.c
+@@ -132,8 +132,12 @@
+     if (init) {
+ 	vc->vc_cols = DUMMY_COLUMNS;
+ 	vc->vc_rows = DUMMY_ROWS;
+-    } else
+-	vc_resize(vc, DUMMY_COLUMNS, DUMMY_ROWS);
++    }
++    /*
++     * Otherwise keep the size set by the previous console driver. Nothing is
++     * displayed here, and shrinking the screen buffer would truncate text that
++     * the next driver could still show.
++     */
+ }
+ 
+ static void dummycon_deinit(struct vc_data *vc) { }

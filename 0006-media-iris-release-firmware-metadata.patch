@@ -1,0 +1,36 @@
+media: iris: release the firmware's metadata after every load
+
+qcom_mdt_pas_load() leaves the metadata buffer of the firmware image with
+the PAS context, for the caller to release with
+qcom_pas_metadata_release(). Iris never does, and the next load overwrites
+the pointer.
+
+Where the SCM driver takes the buffer from its own pool (use_tzmem), that
+pool of 256 KiB is empty after 32 loads of an image with two pages of
+metadata. Every load after that fails with -ENOMEM until the machine is
+rebooted, also after reloading the module. Recovery from system errors loads
+the firmware again, as does everything that restarts it.
+
+Release it when the firmware is authenticated, or cannot be, as the
+remoteproc drivers do.
+
+diff --git a/drivers/media/platform/qcom/iris/iris_firmware.c b/drivers/media/platform/qcom/iris/iris_firmware.c
+--- a/drivers/media/platform/qcom/iris/iris_firmware.c
++++ l/iris_firmware.c
+@@ -265,10 +265,16 @@
+ 	ret = iris_load_fw_to_memory(core);
+ 	if (ret) {
+ 		dev_err(core->dev, "firmware download failed %d\n", ret);
++		qcom_pas_metadata_release(core->pas_ctx);
+ 		return ret;
+ 	}
+ 
+ 	ret = qcom_pas_prepare_and_auth_reset(core->pas_ctx);
++	/*
++	 * The next load would overwrite the pointer to this. It comes from the
++	 * SCM driver's pool of 256 KiB, which was empty after 32 loads.
++	 */
++	qcom_pas_metadata_release(core->pas_ctx);
+ 	if (ret)  {
+ 		dev_err(core->dev, "auth and reset failed: %d\n", ret);
+ 		goto err_unmap;
