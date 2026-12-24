@@ -1,0 +1,184 @@
+name: ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_kernel:
+        description: Rebuild the kernel even if this version is cached
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iso
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kernel:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 350
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name the cache entry after the kernel sources
+        env:
+          HASH: ${{ hashFiles('PKGBUILD', '*.patch', 'a16.config', 'arch-arm64.config', 'a16-initramfs.conf') }}
+        run: echo "CACHE_KEY=kernel-$HASH-" >> "$GITHUB_ENV"
+
+      # Cache entries can't be overwritten, so each build saves its own and this
+      # takes the newest one for the same sources.
+      - name: Look for a cached package
+        id: cache
+        if: ${{ !inputs.rebuild_kernel }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ env.CACHE_KEY }}${{ github.run_id }}
+          restore-keys: ${{ env.CACHE_KEY }}
+
+      - name: Free disk space
+        if: ${{ !steps.cache.outputs.cache-matched-key }}
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/local/.ghcup /usr/local/julia* \
+            /usr/share/dotnet /usr/share/swift /usr/lib/llvm-* /opt/hostedtoolcache
+          df -h /
+          # The build tree is about 30 GB. Better to stop now than an hour in.
+          free=$(df --output=avail -B1G / | tail -1)
+          if (( free < 40 )); then
+            echo "::error::Only $free GB free, the kernel build needs 40. Try CONFIG_DEBUG_INFO_COMPRESSED_ZSTD=y in a16.config."
+            exit 1
+          fi
+
+      - name: Set up Arch Linux
+        if: ${{ !steps.cache.outputs.cache-matched-key }}
+        run: |
+          # shellcheck source=/dev/null
+          mapfile -t packages < <(source ./PKGBUILD && printf '%s\n' "${depends[@]}" "${makedepends[@]}")
+          sudo ci/arch-chroot.sh /arch base-devel "${packages[@]}"
+
+      # GitHub rate-limits these archives and makepkg gives up quickly. makepkg
+      # uses the file if it's there, and still verifies it.
+      - name: Download the kernel source
+        if: ${{ !steps.cache.outputs.cache-matched-key }}
+        run: |
+          # shellcheck source=/dev/null
+          source=$(source ./PKGBUILD && printf '%s' "${source[0]}")
+          curl -fL --retry 10 --retry-all-errors --retry-max-time 1200 -o "${source%%::*}" "${source#*::}"
+
+      - name: Build the kernel
+        if: ${{ !steps.cache.outputs.cache-matched-key }}
+        run: |
+          sudo /arch/usr/bin/arch-chroot /arch /bin/bash -euxo pipefail <<'EOF'
+          echo "MAKEFLAGS=-j$(nproc)" > /etc/makepkg.conf.d/ci.conf
+          useradd -m build
+          install -d -o build /build /build/out
+          cp /repo/PKGBUILD /repo/*.patch /repo/*.config /repo/*.conf /repo/*.tar.gz /build/
+          cd /build
+          runuser -u build -- env PKGDEST=/build/out makepkg < /dev/null
+          EOF
+          mkdir -p out
+          cp /arch/build/out/linux-a16-*.pkg.tar.zst out/
+          df -h /
+
+      - name: Save the package to the cache
+        if: ${{ !steps.cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out
+          key: ${{ env.CACHE_KEY }}${{ github.run_id }}
+
+      - name: Get the package version
+        id: package
+        run: |
+          file=$(basename out/linux-a16-*.pkg.tar.zst -aarch64.pkg.tar.zst)
+          echo "version=${file#linux-a16-}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  iso:
+    needs: kernel
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel
+          path: kernel
+
+      - name: Set up Arch Linux
+        run: sudo ci/arch-chroot.sh /arch archiso mkinitcpio systemd-ukify
+
+      - name: Build the ISO
+        run: |
+          df -h /
+          sudo /arch/usr/bin/arch-chroot /arch /bin/bash -euxo pipefail <<'EOF'
+          cd /repo
+          iso/build.sh kernel/linux-a16-*.pkg.tar.zst iso/out < /dev/null
+          EOF
+          df -h /
+
+      - name: Check the size
+        run: |
+          size=$(stat -c %s iso/out/*.iso)
+          if (( size >= 2 ** 31 )); then
+            echo "::error::The ISO is $size bytes, but release files must be under 2 GiB."
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iso
+          path: iso/out/*.iso
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: [kernel, iso]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.kernel.outputs.version }}
+          TAG: v${{ needs.kernel.outputs.version }}-r${{ github.run_number }}
+        run: |
+          cd files
+          sha256sum -- * > ../SHA256SUMS
+          cat ../SHA256SUMS
+          cat > ../notes.md <<EOF
+          Arch Linux live ISO for the ASUS Zenbook A16 (UX3607OA) with linux-a16 $VERSION, and the kernel package on its own.
+
+          Audio and hardware video don't work in the live system, because they need ASUS firmware that isn't included. See the [README](https://github.com/$GH_REPO#iso) for how to install.
+          EOF
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "linux-a16 $VERSION (ISO build $GITHUB_RUN_NUMBER)" \
+            --notes-file ../notes.md ./* ../SHA256SUMS

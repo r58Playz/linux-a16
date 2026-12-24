@@ -1,12 +1,12 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=42
+pkgrel=44
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
 license=(GPL-2.0-only)
 depends=(kmod mkinitcpio)
-makedepends=(bc bison clang flex libelf openssl pahole rust rust-bindgen rust-src zstd)
+makedepends=(bc bison clang flex libelf openssl pahole python rust rust-bindgen rust-src zstd)
 provides=(KSMBD-MODULE NTSYNC-MODULE VIRTUALBOX-GUEST-MODULES WIREGUARD-MODULE)
 options=(!strip !debug)
 
@@ -77,6 +77,11 @@ _patches=(
   gpio-keys-skip-redundant-switch-wakeup.patch
   remoteproc-qcom-q6v5-crit-fatal.patch
   dummycon-keep-size-on-takeover.patch
+  tpm-qcom-qsee-01-firmware-qcom-scm-add-tpm-type-query.patch
+  tpm-qcom-qsee-02-firmware-qcom-qseecom-register-tpm-app.patch
+  tpm-qcom-qsee-03-tpm-add-qsee-transport-driver.patch
+  tpm-qcom-qsee-04-local-adapt-to-glymur.patch
+  dts-a16-ftpm-clocks.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -87,7 +92,7 @@ source=(
 )
 sha256sums=(
   bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
-  ec2b8aacfe31f0a23da38bb7733df1c9b455820876ac7744469f44b501e3f7c9
+  c9b71a794377405cb093b02786ae9682b43769097bb450403fefc434389324aa
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
   0debb3209244c253d937af7dec3fd46bd1649adf4f6a2acc2ec36ba61944ff1d
@@ -154,6 +159,11 @@ sha256sums=(
   a1f8583698566c854cd5cfb221c91a27a59b4806054a46fc6d3af899fe538213
   9cd6a670a4671dc001debad1942125739ed620d90fc49f974d14a7a77003d298
   71ec5dd10b5899ec8f24a78c8db26971fd4843d6949c364dfeadbe2896e82efd
+  5576bad80aede882526a4f4305a680c628eb842547b37a35055f308f3feb6ad8
+  79779affe39b2c84d3032c4f9bb543e460e0dc3bcc55fab8b6d02508bd6e3d0a
+  7a9481904d5652c59dc9aea8637ab7251c5dcc9602d35606e7027a6ecdcaecf0
+  55174ac035be512d66d587824ca25ce344c5ed9841704f82104ae5521eb03aac
+  29f5cfa31df3817c6f15c91b5e321d8ab571d4703817565e86cfb66cc9a4353b
 )
 
 prepare() {
@@ -195,6 +205,8 @@ package() {
   modules="$pkgdir/usr/lib/modules/$release"
   install -Dm644 arch/arm64/boot/Image "$modules/vmlinuz"
   install -Dm644 "arch/arm64/boot/dts/$_dtb" "$pkgdir/boot/dtbs/$_dtb"
+  # Where the linux-dtbs package puts them, and where mkarchiso looks.
+  install -Dm644 "arch/arm64/boot/dts/$_dtb" "$modules/dtb/$_dtb"
   install -Dm644 "$srcdir/a16-initramfs.conf" "$pkgdir/etc/mkinitcpio.conf.d/10-a16-hardware.conf"
   printf '%s\n' "$pkgname" > "$modules/pkgbase"
   make ARCH=arm64 LOCALVERSION= INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 modules_install

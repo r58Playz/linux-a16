@@ -1,0 +1,14 @@
+Arch Linux for the ASUS Zenbook A16 (UX3607OA)
+
+Connect to Wi-Fi with iwctl, then partition and mount the target on /mnt:
+https://wiki.archlinux.org/title/Installation_guide
+
+Instead of the guide's pacstrap command, run:
+
+  pacstrap -K -P /mnt base linux-firmware-qcom linux-firmware-atheros archports-keyring
+  install -Dm644 /root/board-2.bin /mnt/usr/lib/firmware/updates/ath12k/QCC2072/hw1.0/board-2.bin
+  pacstrap -U /mnt /root/linux-a16-*.pkg.tar.zst
+
+The boot loader must load the devicetree in /boot/dtbs/qcom.
+Audio and hardware video need firmware from ASUS that isn't included.
+

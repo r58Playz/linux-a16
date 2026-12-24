@@ -21,7 +21,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - add gpu current limits
 - add pmic throttle associations
 - enable video decoder and patch so that [qcom-va-driver](https://github.com/radxa-pkg/qcom-va-driver) works
-- stateless (DX mode, as on Windows) video decoder and encoder in iris, `iris-dx-dec` and `iris-dx-enc`, for libva-v4l2 (claude opus 5.6). The stateful nodes stay, but only one kind works at a time. to disable: `qcom_iris.dx=0`. Generated: `make kernel-patches` in libva-v4l2's tools/iris-dx-probe
+- stateless (DX mode, as on Windows) video decoder and encoder in iris, `iris-dx-dec` and `iris-dx-enc`, for libva-v4l2 (claude opus 5.6). The stateful nodes stay, but only one kind works at a time. https://github.com/r58playz/libva-v4l2 
 - fix iris leaking secure memory at every firmware load
 - VRR (adaptive sync) on the eDP panel (30-120 Hz) using the DPU INTF AVR hardware; eDP sink ignores MSA timing, `vrr_capable` exposed, panic screen still works with VRR on (5 patches, claude opus 5.5)
 - workaround lid-open suspends resuming immediately with pull up fix
@@ -29,6 +29,26 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - don't use the EC interrupt as a wakeup source
 - log remoteproc watchdog/fatal errors at critical priority so journald syncs them before a TrustZone reset (crash debugging)
 - keep the console size when switching from efifb to msm, so the LUKS prompt isn't cut off at 80 columns (claude opus 5.6)
+- firmware TPM (asus only has it over qseecom)
+
+## ISO (claude)
+Arch install/rescue ISO with this kernel, on the [releases page](https://github.com/r58Playz/linux-a16/releases). Based on archiso's standard `releng` profile (console only) and the unofficial [aarch64 port](https://ports.archlinux.page/aarch64/).
+
+- build in CI: Actions > ISO > Run workflow. Every successful run publishes a release. The kernel is only rebuilt when the PKGBUILD, patches or configs change
+- build locally: `sudo iso/build.sh linux-a16-<version>-aarch64.pkg.tar.zst iso/out` (needs `archiso` and `systemd-ukify`)
+- write to USB: `dd if=archlinux-a16-<date>-aarch64.iso of=/dev/sdX bs=4M conv=fsync oflag=direct`. Secure Boot must be off
+- Wi-Fi uses the A16 board data from linux-firmware commit [1719b915](https://gitlab.com/kernel-firmware/linux-firmware/-/commit/1719b915d60b122a97aaf0ceb3f3386eafc96c53), which isn't in a release yet
+- not included: ASUS firmware (`qcadsp8480.mbn`, `adsp_dtbs.elf`, `qccdsp8480.mbn`, `cdsp_dtbs.elf`, `qcvss8480.mbn`), so no audio or hardware video until you add it to `/usr/lib/firmware/qcom/glymur/ASUSTeK/UX3607OA/`. `glymur-fetch-firmware.sh --from-asus` in [zenbook-a16-linux](https://github.com/FixItFoundry/zenbook-a16-linux) downloads it from ASUS
+
+To install, follow the [installation guide](https://wiki.archlinux.org/title/Installation_guide), but replace its `pacstrap` command with:
+
+```sh
+pacstrap -K -P /mnt base linux-firmware-qcom linux-firmware-atheros archports-keyring
+install -Dm644 /root/board-2.bin /mnt/usr/lib/firmware/updates/ath12k/QCC2072/hw1.0/board-2.bin
+pacstrap -U /mnt /root/linux-a16-*.pkg.tar.zst
+```
+
+The boot loader has to load the devicetree. With a UKI, put `DeviceTree=/boot/dtbs/qcom/glymur-asus-zenbook-a16-ux3607oa.dtb` under `[UKI]` in `/etc/kernel/uki.conf`.
 
 ## extra scripts
 - pmic-alarm-log.sh - used to debug my system shutting down due to overheating due to a pmic sensor

@@ -1,0 +1,31 @@
+Subject: [PATCH] arm64: dts: qcom: glymur-asus-zenbook-a16: keep TrustZone's OOB QUP clocks on
+
+The firmware leaves GCC_QUPV3_OOB_M_AHB_CLK and GCC_QUPV3_OOB_S0_CLK running
+for TrustZone. Nothing in the device tree uses them, so clk_disable_unused()
+turns both off. The first command to the firmware TPM then stalls for 3.4 s
+and leaves it in failure mode until the next reset, and EFI variable writes
+fail.
+
+List them as protected, so that the clock driver never registers them.
+
+Found and tested on an A16 by burk3:
+https://github.com/burk3/glymur-flake/commit/2c9dbed353
+---
+--- a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
++++ b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+@@ -583,6 +583,15 @@
+ 	remote-endpoint = <&ov08x40_out_ep>;
+ };
+ 
++&gcc {
++	/*
++	 * TrustZone reaches its SPI NOR flash over the OOB QUP. The firmware
++	 * TPM and the EFI variable store fail if Linux gates these clocks.
++	 */
++	protected-clocks = <GCC_QUPV3_OOB_M_AHB_CLK>,
++			   <GCC_QUPV3_OOB_S0_CLK>;
++};
++
+ &gpu {
+ 	status = "okay";
+ };
