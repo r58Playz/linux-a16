@@ -1,0 +1,49 @@
+Subject: [PATCH] pmdomain: core: support suspend-only domain idle states
+
+A CPU cluster can have an idle state that should only be used during system
+suspend, for example because it is unreliable or not worth its cost at runtime.
+A large min-residency-us can't express that, since a cluster whose CPUs have no
+timer pending looks idle forever to the governor.
+
+Add a "linux,suspend-only" property for domain idle states. The CPU domain
+governor skips these states at runtime. cpu_system_power_down_ok(), used for
+s2idle, still picks them.
+---
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -3701,6 +3701,9 @@
+ 	if (!err)
+ 		genpd_state->residency_ns = 1000LL * residency;
+ 
++	genpd_state->suspend_only = of_property_read_bool(state_node,
++							  "linux,suspend-only");
++
+ 	err = of_property_read_string(state_node, "idle-state-name",
+ 				      &genpd_state->name);
+ 	if (err)
+--- a/drivers/pmdomain/governor.c
++++ b/drivers/pmdomain/governor.c
+@@ -404,10 +404,12 @@
+ 	 * Find the deepest idle state that has its residency value satisfied
+ 	 * and by also taking into account the power off latency for the state.
+ 	 * Start at the state picked by the dev PM QoS constraint validation.
++	 * Suspend-only states are left to cpu_system_power_down_ok().
+ 	 */
+ 	i = genpd->state_idx;
+ 	do {
+-		if ((idle_duration_ns >= (genpd->states[i].residency_ns +
++		if (!genpd->states[i].suspend_only &&
++		    (idle_duration_ns >= (genpd->states[i].residency_ns +
+ 		    genpd->states[i].power_off_latency_ns)) &&
+ 		    (global_constraint >= (genpd->states[i].power_on_latency_ns +
+ 		    genpd->states[i].power_off_latency_ns)))
+--- a/include/linux/pm_domain.h
++++ b/include/linux/pm_domain.h
+@@ -188,6 +188,7 @@
+ 	s64 power_off_latency_ns;
+ 	s64 power_on_latency_ns;
+ 	s64 residency_ns;
++	bool suspend_only;
+ 	u64 usage;
+ 	u64 rejected;
+ 	u64 above;

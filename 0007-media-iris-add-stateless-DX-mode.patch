@@ -3131,7 +3131,7 @@ diff --git a/drivers/media/platform/qcom/iris/iris_dx_hfi.c b/drivers/media/plat
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/qcom/iris/iris_dx_hfi.c
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,721 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * DX decode packets and buffer sizes (see iris_dx_hfi.h). The size formulas
@@ -3847,7 +3847,9 @@ new file mode 100644
 +	p[11] = f->out_size;
 +	p[12] = f->out;
 +	p[14] = f->tag;
-+	p[16] = f->qp;
++	p[16] = f->qp;		/* I, */
++	p[17] = f->qp;		/* P */
++	p[18] = f->qp;		/* and B pictures */
 +	p[21] = f->slice_size;
 +	return 0x80 / 4;
 +}
@@ -6851,7 +6853,7 @@ diff --git a/drivers/media/platform/qcom/iris/iris_dx_venc.c b/drivers/media/pla
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/platform/qcom/iris/iris_dx_venc.c
-@@ -0,0 +1,1489 @@
+@@ -0,0 +1,1490 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * A stateful V4L2 encoder (H.264, HEVC) on the iris firmware's DX mode, so
@@ -7357,17 +7359,18 @@ new file mode 100644
 +	return true;
 +}
 +
++/* The firmware asserts on any other value. */
 +static u32 dxe_h264_profile(s32 v4l2)
 +{
 +	switch (v4l2) {
 +	case V4L2_MPEG_VIDEO_H264_PROFILE_BASELINE:
 +		return 0x1;
 +	case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_BASELINE:
-+		return 0x20;
++		return 0x8;
 +	case V4L2_MPEG_VIDEO_H264_PROFILE_MAIN:
 +		return 0x2;
 +	case V4L2_MPEG_VIDEO_H264_PROFILE_CONSTRAINED_HIGH:
-+		return 0x40;
++		return 0x10;
 +	default:
 +		return 0x4;
 +	}
@@ -7406,7 +7409,7 @@ new file mode 100644
 +		e->profile = dxe_h264_profile(dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_H264_PROFILE));
 +		e->level = BIT(dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_H264_LEVEL));
 +		/* The baseline profiles have no CABAC. */
-+		e->cabac = !(e->profile & 0x21) &&
++		e->cabac = !(e->profile & 0x9) &&
 +			   dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_H264_ENTROPY_MODE) ==
 +			   V4L2_MPEG_VIDEO_H264_ENTROPY_MODE_CABAC;
 +		e->qp_i = dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP);
@@ -7447,7 +7450,7 @@ new file mode 100644
 +	u32 aud[2] = { dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_AU_DELIMITER) };
 +	u32 timing[8] = { 1, 0, 2 * ctx->tpf.denominator };
 +	u32 deblock[8] = { 3 };
-+	u32 t8x8[2] = { (e->profile & 0x44) &&
++	u32 t8x8[2] = { (e->profile & 0x14) &&
 +			dxe_ctrl(ctx, V4L2_CID_MPEG_VIDEO_H264_8X8_TRANSFORM) };
 +	int ret;
 +

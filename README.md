@@ -30,6 +30,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - log remoteproc watchdog/fatal errors at critical priority so journald syncs them before a TrustZone reset (crash debugging)
 - keep the console size when switching from efifb to msm, so the LUKS prompt isn't cut off at 80 columns (claude opus 5.6)
 - firmware TPM (asus only has it over qseecom)
+- CPU clusters use CL4 while awake and CL5/SS3 only in suspend, to avoid random ~6 s hangs followed by a reset (claude opus 5.6)
 
 ## ISO (claude)
 Arch install/rescue ISO with this kernel, on the [releases page](https://github.com/r58Playz/linux-a16/releases). Based on archiso's standard `releng` profile (console only) and the unofficial [aarch64 port](https://ports.archlinux.page/aarch64/).

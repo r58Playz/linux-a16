@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=44
+pkgrel=45
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -82,6 +82,8 @@ _patches=(
   tpm-qcom-qsee-03-tpm-add-qsee-transport-driver.patch
   tpm-qcom-qsee-04-local-adapt-to-glymur.patch
   dts-a16-ftpm-clocks.patch
+  pmdomain-suspend-only-idle-states.patch
+  dts-a16-cl4-runtime-cl5-suspend.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -150,7 +152,7 @@ sha256sums=(
   75321dfa1731fcebcc171129e6f290ff6dd97b244ff087b25357673f9696ca52
   f8cf222758c711a3589e76d49bf9d6bdb83c16365890b6e3aa9890aae3dc17f2
   1a9b69600e0346b469e6a91f1527ea34011b793555838e60303638de6616db4a
-  2f6cfaea8f6e63b674c95530bde231f56d43ea10a3fbb414a092df9ebb303b09
+  6dfd6d6b11df7a0cee0ba9f43e610d5f79ba73bde1eceb7c2af92e09c8eab33d
   cb3e9a68239fcaca3c5b44a5379c60a35896e808a89951aff3fbe697665ae10a
   819acc5d792e3156c828630ba85324988a5248d06573f7cdbd0f856c59e1c161
   7eb316cbfbcb67e6cce35f28a50f32399e2a4603bfcadf52271c4cfcc8fe2e21
@@ -164,6 +166,8 @@ sha256sums=(
   7a9481904d5652c59dc9aea8637ab7251c5dcc9602d35606e7027a6ecdcaecf0
   55174ac035be512d66d587824ca25ce344c5ed9841704f82104ae5521eb03aac
   29f5cfa31df3817c6f15c91b5e321d8ab571d4703817565e86cfb66cc9a4353b
+  c0605140a30d8eab35154c755ed7efbe246923350101bbe0102e2f6d714d0317
+  595f0a9af62ff4922ca46ba7c8179e2d3ee210a3939480fdaa0a25c5dce47c04
 )
 
 prepare() {

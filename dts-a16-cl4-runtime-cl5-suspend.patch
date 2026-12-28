@@ -1,0 +1,71 @@
+Subject: [PATCH] arm64: dts: qcom: glymur-asus-zenbook-a16: use CL5 only in suspend
+
+The A16 randomly hangs for about 6 seconds and resets. No such reset has been
+seen while the clusters were kept out of CL5, including 8 kernel builds in a
+row with a 3000 us CPU latency limit. Without the limit it reset twice within
+15 minutes that same evening, once in the middle of a build. Others report that
+the resets stop once cluster_cl5 is removed. The root cause is not known.
+
+Add CL4, which the ACPI tables also list for all three clusters, as the runtime
+state and mark CL5 as suspend-only.
+
+The firmware only allows SS3 with every cluster in CL5, so SS3 is now only
+reached in suspend too. Three boots have ended while entering suspend, and this
+does not change that path.
+
+Needs "pmdomain: core: support suspend-only domain idle states".
+---
+--- a/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
++++ b/arch/arm64/boot/dts/qcom/glymur-asus-zenbook-a16-ux3607oa.dts
+@@ -33,6 +33,20 @@
+ 	chosen {
+ 	};
+ 
++	cpus {
++		domain-idle-states {
++			/* From the ACPI _LPI tables; entry latency from hamoa. */
++			cluster_cl4: cluster-sleep-1 {
++				compatible = "domain-idle-state";
++				idle-state-name = "cluster-cl4";
++				arm,psci-suspend-param = <0x01000044>;
++				entry-latency-us = <350>;
++				exit-latency-us = <500>;
++				min-residency-us = <2500>;
++			};
++		};
++	};
++
+ 	clocks {
+ 		sleep_clk: sleep-clk {
+ 			compatible = "fixed-clock";
+@@ -583,6 +597,30 @@
+ 	remote-endpoint = <&ov08x40_out_ep>;
+ };
+ 
++/*
++ * Random resets have only been seen with clusters entering CL5 at runtime. Use
++ * CL4 while awake and leave CL5 to suspend.
++ *
++ * CL5 must stay last in the lists: the firmware only allows SS3 with every
++ * cluster in CL5, and genpd only enters it with every cluster in its last state.
++ * To drop CL5 entirely, also remove domain-idle-states from system_pd.
++ */
++&cluster_cl5 {
++	linux,suspend-only;
++};
++
++&cluster0_pd {
++	domain-idle-states = <&cluster_cl4>, <&cluster_cl5>;
++};
++
++&cluster1_pd {
++	domain-idle-states = <&cluster_cl4>, <&cluster_cl5>;
++};
++
++&cluster2_pd {
++	domain-idle-states = <&cluster_cl4>, <&cluster_cl5>;
++};
++
+ &gcc {
+ 	/*
+ 	 * TrustZone reaches its SPI NOR flash over the OOB QUP. The firmware
