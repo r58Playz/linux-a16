@@ -11,7 +11,7 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - 6-patch DSC on eDP series + fix for stale pointers
 - WLAN ASPM uses the PCIe subsystem, with L1 enabled and L1.1/L1.2 disabled
 - NVMe root port has L1.1/L1.2 disabled (L1 still enabled), matching Windows
-- NVMe PCIe PHY is recalibrated on temperature drift (4 patch series + local fix + breadcrumbs for debugging)
+- NVMe PCIe PHY is recalibrated on temperature drift (4 patch series + local fixes for the speed switch and for the stale reference after resume + breadcrumbs for debugging)
 - Fn Lock support in hid-asus
 - cpufreq correct boost limit
 - show full fan pwm
@@ -30,6 +30,8 @@ Based on the Arch Linux x86 kernel config + glymur additions.
 - log remoteproc watchdog/fatal errors at critical priority so journald syncs them before a TrustZone reset (crash debugging)
 - keep the console size when switching from efifb to msm, so the LUKS prompt isn't cut off at 80 columns (claude opus 5.6)
 - firmware TPM (asus only has it over qseecom)
+- fix hard lockups on CPU 17 when using the NPU (fastrpc deadlock, backport from linux-arm-msm)
+- panic QR code puts the log after a `#`, so opening the link doesn't fail with HTTP 414
 - CPU clusters use CL4 while awake and CL5/SS3 only in suspend, to avoid random ~6 s hangs followed by a reset (claude opus 5.6)
 
 ## ISO (claude)

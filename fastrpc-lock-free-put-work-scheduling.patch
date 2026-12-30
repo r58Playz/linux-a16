@@ -1,0 +1,71 @@
+From: Vinayak Katoch <vinayak.katoch@oss.qualcomm.com>
+Date: Fri, 27 Nov 2026 15:34:09 +0530
+Subject: [PATCH] misc: fastrpc: make put_work scheduling lock-free
+
+fastrpc_context_schedule_put_work() guards the once-only schedule_work()
+with fl->lock. That helper is called from fastrpc_rpmsg_callback(), which
+runs in hard-IRQ context on the glink rx interrupt, while every other
+user of fl->lock takes it with a plain spin_lock() in process context
+with interrupts enabled.
+
+If the glink interrupt fires on a CPU that is already holding fl->lock,
+the handler spins on the lock the interrupted code holds. The holder can
+never run again, so the CPU hangs with interrupts masked.
+
+The flag is only used to make sure put_work is queued once, so no lock
+is needed. Turn it into an atomic_t and claim it with atomic_xchg().
+
+Link: https://lore.kernel.org/all/20261127-fix-put-work-irq-deadlock-v1-1-3aa66fe4f2c9@oss.qualcomm.com/
+Fixes: 3f645f6884b5 ("misc: fastrpc: fix context leak and hang on signal-interrupted invoke")
+Signed-off-by: Vinayak Katoch <vinayak.katoch@oss.qualcomm.com>
+[ A16: this tree's fastrpc_notify_users() open-codes the flag check, so
+  switch it to the helper too. Commit message shortened. ]
+---
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -285,8 +285,8 @@
+ 	bool is_work_done;
+ 	/* process updates poll memory instead of glink response */
+ 	bool is_polled;
+-	/* set once put_work has been scheduled for this ctx, guarded by fl->lock */
+-	bool put_work_scheduled;
++	/* set once put_work is queued; atomic as it's set from IRQ context */
++	atomic_t put_work_scheduled;
+ 	struct kref refcount;
+ 	struct list_head node; /* list of ctxs */
+ 	struct completion work;
+@@ -676,17 +676,13 @@
+ 	fastrpc_context_put(ctx);
+ }
+ 
+-/* Ensures put_work is scheduled at most once per ctx; racing callers may both try. */
++/*
++ * Schedules put_work at most once per ctx. Must stay lock-free: it runs from
++ * the glink rx hard-IRQ and from fastrpc_notify_users() with fl->lock held.
++ */
+ static void fastrpc_context_schedule_put_work(struct fastrpc_invoke_ctx *ctx)
+ {
+-	bool do_schedule;
+-
+-	spin_lock(&ctx->fl->lock);
+-	do_schedule = !ctx->put_work_scheduled;
+-	ctx->put_work_scheduled = true;
+-	spin_unlock(&ctx->fl->lock);
+-
+-	if (do_schedule)
++	if (!atomic_xchg(&ctx->put_work_scheduled, 1))
+ 		schedule_work(&ctx->put_work);
+ }
+ 
+@@ -3032,10 +3028,7 @@
+ 	list_for_each_entry(ctx, &user->interrupted, node) {
+ 		ctx->retval = -EPIPE;
+ 		complete(&ctx->work);
+-		if (!ctx->put_work_scheduled) {
+-			ctx->put_work_scheduled = true;
+-			schedule_work(&ctx->put_work);
+-		}
++		fastrpc_context_schedule_put_work(ctx);
+ 	}
+ 	spin_unlock(&user->lock);
+ }

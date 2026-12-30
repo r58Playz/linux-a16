@@ -1,6 +1,6 @@
 pkgname=linux-a16
 pkgver=7.4rc4
-pkgrel=45
+pkgrel=47
 pkgdesc='Qualcomm laptops kernel for the ASUS Zenbook A16 UX3607OA'
 arch=(aarch64)
 url=https://github.com/linux-msm/laptops-kernel
@@ -63,6 +63,7 @@ _patches=(
   pcie-recalib-04-arm64-dts-qcom-glymur-describe-the-pcie-thermal-inpu.patch
   pcie-recalib-05-local-pci-qcom-wait-for-the-recalibration-speed-switch.patch
   pcie-recalib-06-local-pci-qcom-crit-breadcrumbs.patch
+  pcie-recalib-07-local-pci-qcom-reset-stale-reference.patch
   0001-media-iris-support-decode-order-output-on-HFI-gen2.patch
   0002-media-iris-allow-larger-capture-buffer-pools-on-HFI-.patch
   0004-media-iris-Preserve-timestamps-on-error-buffers.patch
@@ -84,6 +85,7 @@ _patches=(
   dts-a16-ftpm-clocks.patch
   pmdomain-suspend-only-idle-states.patch
   dts-a16-cl4-runtime-cl5-suspend.patch
+  fastrpc-lock-free-put-work-scheduling.patch
 )
 source=(
   "linux-a16-source.tar.gz::https://codeload.github.com/linux-msm/laptops-kernel/tar.gz/${_commit}"
@@ -94,7 +96,7 @@ source=(
 )
 sha256sums=(
   bc97179ed31318156376bfcc9813553fd9c66c2414ca0a4b4b9df0737b78e448
-  c9b71a794377405cb093b02786ae9682b43769097bb450403fefc434389324aa
+  668f63b7cc07c3f136c54458a5898466f1f62402dfa87db9dea0d88683f6bfe2
   79e1154aac8c2b3da19e61c0ee67a4f6255884cdf8eed136889948a2f18cc098
   613ac637b3f89f845898aff82b2f034fbe748771a098d1aefa240eebe2519fce
   0debb3209244c253d937af7dec3fd46bd1649adf4f6a2acc2ec36ba61944ff1d
@@ -147,6 +149,7 @@ sha256sums=(
   d4be6e837ef9082d8f60d90f2fa162e8f2f626fe0eb813c71cfdfa9ec4a8462c
   ef7bd04b30b16b626a250f6b4da033fd6d2ced0135b162d4324eb17e559b7821
   91782cd27467f3f8f21bb0fac4b4299542ca9787bf34bfb1c0cf0ccd968a1e23
+  4b2c8d476c90bc7208f0fa4962853ea0e3db8a8bc5404c72005ff17989606a3f
   21295e18c7fb35deddde90a03742d73a7e8edc7808123ed3ce7831d35d5116bd
   5dac7cfa8a0fbf6f33428cfa7c43da02b6ebb75a05b93fbffdc7dcfff87ab0dc
   75321dfa1731fcebcc171129e6f290ff6dd97b244ff087b25357673f9696ca52
@@ -168,6 +171,7 @@ sha256sums=(
   29f5cfa31df3817c6f15c91b5e321d8ab571d4703817565e86cfb66cc9a4353b
   c0605140a30d8eab35154c755ed7efbe246923350101bbe0102e2f6d714d0317
   595f0a9af62ff4922ca46ba7c8179e2d3ee210a3939480fdaa0a25c5dce47c04
+  506e9c67a1420c34cdc50e469f1be150f6a3b344106f28de72a98c80fca2e571
 )
 
 prepare() {

@@ -1,0 +1,266 @@
+From: Toshit Chawda
+Subject: [PATCH] LOCAL: PCI: qcom: don't measure drift from a stale reference
+
+Local fix on top of the v1 "Recalibrate the PHY on temperature drift"
+series, not part of it.
+
+Resume and Root Port reset train the link, and so calibrate the PHY, at the
+current temperature, but the drift was still measured from the last
+recalibration before that. On the Zenbook A16 the reference was ~48 degC when
+the NVMe link got trained at 23 degC on resume. The SoC then heated up to
+~75 degC without reaching the 25 degC threshold, the link failed with a burst
+of receiver errors and the system locked up as all I/O stalled.
+
+Take a new reference after the link was trained outside of the worker.
+
+Also fix what reviewers found in the same code:
+- Only take a new reference if the recalibration really happened, that is the
+  link went to 2.5 GT/s and came back. Otherwise retry it a minute later.
+- Stop the worker in .prepare() instead of .suspend_noirq(), as the Root Port
+  has saved its Target Link Speed and entered D3hot by then. Start it again in
+  .complete(), which also runs if the suspend fails.
+
+Link: https://lore.kernel.org/all/sashiko-outbox-233155@kernel.org/
+---
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -347,6 +347,8 @@
+ 	unsigned int recalib_num_zones;
+ 	struct workqueue_struct *recalib_wq;
+ 	struct delayed_work recalib_work;
++	bool recalib_ref_stale;		/* link was trained since @ref was taken */
++	bool recalib_retry;		/* last recalibration did not complete */
+ };
+ 
+ #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
+@@ -1872,14 +1874,16 @@
+ }
+ 
+ #define QCOM_PCIE_RECALIB_INTERVAL_MS	5000
++#define QCOM_PCIE_RECALIB_RETRY_MS	60000
+ 
+-static void qcom_pcie_recalib_arm_worker(struct qcom_pcie *pcie)
++static void qcom_pcie_recalib_arm_worker(struct qcom_pcie *pcie,
++					 unsigned int delay_ms)
+ {
+ 	if (!pcie->recalib_wq)
+ 		return;
+ 
+ 	queue_delayed_work(pcie->recalib_wq, &pcie->recalib_work,
+-			   msecs_to_jiffies(QCOM_PCIE_RECALIB_INTERVAL_MS));
++			   msecs_to_jiffies(delay_ms));
+ }
+ 
+ /*
+@@ -1919,16 +1923,46 @@
+ 	struct dw_pcie_rp *pp = &pcie->pci->pp;
+ 	struct device *dev = pcie->pci->dev;
+ 	struct pci_dev *port __free(pci_dev_put) = pci_get_slot(pp->bridge->bus, PCI_DEVFN(0, 0));
++	unsigned int delay_ms = QCOM_PCIE_RECALIB_INTERVAL_MS;
+ 	enum pci_bus_speed speed;
+ 	bool drifted = false;
+ 	unsigned int i;
+ 	u16 lnkctl2, tls;
+-	int temp, ret;
++	int temp, ret, down;
+ 
+ 	if (!port || !port->subordinate)
+ 		goto rearm;
+ 
+ 	scoped_guard(mutex, &pcie->reset_lock) {
++		/*
++		 * The link was trained, and so the PHY calibrated, behind our
++		 * back. Measure the drift from here instead of from the last
++		 * recalibration. Try again on the next run if a sensor can't
++		 * be read yet.
++		 */
++		if (pcie->recalib_ref_stale) {
++			ret = qcom_pcie_recalib_update_ref_temp(pcie);
++			if (ret) {
++				dev_err(dev, "Failed to update the reference temperature: %d\n", ret);
++				break;
++			}
++
++			pcie->recalib_ref_stale = false;
++			pcie->recalib_retry = false;
++			for (i = 0; i < pcie->recalib_num_zones; i++)
++				dev_info(dev, "recalib: link was retrained, new reference %s=%d\n",
++					 thermal_zone_device_type(pcie->recalib_zones[i].tz),
++					 pcie->recalib_zones[i].ref);
++			break;
++		}
++
++		/*
++		 * A failed recalibration can leave the link slow or badly
++		 * calibrated, so repeat it even if the temperature has
++		 * returned to the reference in the meantime.
++		 */
++		drifted = pcie->recalib_retry;
++
+ 		for (i = 0; i < pcie->recalib_num_zones; i++) {
+ 			struct qcom_pcie_recalib_zone *zone = &pcie->recalib_zones[i];
+ 
+@@ -1980,13 +2014,13 @@
+ 			if (ret && ret != -EAGAIN)
+ 				dev_err(dev, "Failed to step down the link speed: %d\n", ret);
+ 
+-			ret = qcom_pcie_recalib_wait_speed(port, PCIE_SPEED_2_5GT,
+-							   PCIE_SPEED_2_5GT);
+-			if (ret)
+-				dev_err(dev, "Link did not step down to 2.5 GT/s: %d\n", ret);
++			down = qcom_pcie_recalib_wait_speed(port, PCIE_SPEED_2_5GT,
++							    PCIE_SPEED_2_5GT);
++			if (down)
++				dev_err(dev, "Link did not step down to 2.5 GT/s: %d\n", down);
+ 
+ 			dev_crit(dev, "recalib: stepped down (%d), link at %s, restoring %s\n",
+-				 ret, pci_speed_string(port->subordinate->cur_bus_speed),
++				 down, pci_speed_string(port->subordinate->cur_bus_speed),
+ 				 pci_speed_string(speed));
+ 
+ 			/*
+@@ -2017,12 +2051,24 @@
+ 				dev_err(dev, "Link is at %s after the recalibration: %d\n",
+ 					pci_speed_string(port->subordinate->cur_bus_speed),
+ 					ret);
+-			else
++			else if (!down)
+ 				dev_info(dev, "Recalibrated the PHY, link is at %s\n",
+ 					 pci_speed_string(port->subordinate->cur_bus_speed));
+ 
+ 			dev_crit(dev, "recalib: done (%d), link at %s\n", ret,
+ 				 pci_speed_string(port->subordinate->cur_bus_speed));
++
++			/*
++			 * Equalization only ran if the link went down to
++			 * 2.5 GT/s and came back. Keep the old reference
++			 * otherwise, as the PHY has not been recalibrated. Back
++			 * off, since every attempt interrupts the traffic.
++			 */
++			pcie->recalib_retry = down || ret;
++			if (pcie->recalib_retry) {
++				delay_ms = QCOM_PCIE_RECALIB_RETRY_MS;
++				break;
++			}
+ 		}
+ 
+ 		/*
+@@ -2031,12 +2077,14 @@
+ 		 * drift from the same point in time.
+ 		 */
+ 		ret = qcom_pcie_recalib_update_ref_temp(pcie);
+-		if (ret)
++		if (ret) {
+ 			dev_err(dev, "Failed to update the reference temperature: %d\n", ret);
++			pcie->recalib_ref_stale = true;
++		}
+ 	}
+ 
+ rearm:
+-	qcom_pcie_recalib_arm_worker(pcie);
++	qcom_pcie_recalib_arm_worker(pcie, delay_ms);
+ }
+ 
+ #define QCOM_PCIE_RECALIB_ZONE_CELLS	2
+@@ -2120,7 +2168,7 @@
+ 		return dev_err_probe(dev, ret, "Failed to update the reference temperature\n");
+ 	}
+ 
+-	qcom_pcie_recalib_arm_worker(pcie);
++	qcom_pcie_recalib_arm_worker(pcie, QCOM_PCIE_RECALIB_INTERVAL_MS);
+ 
+ 	return devm_add_action_or_reset(dev, qcom_pcie_recalib_deinit, pcie);
+ }
+@@ -2201,6 +2249,9 @@
+ 		writel_relaxed(PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7,
+ 				pcie->parf + PARF_INT_ALL_MASK);
+ 
++	/* The link trains at the current temperature, see the worker */
++	pcie->recalib_ref_stale = true;
++
+ 	qcom_pcie_start_link(pci);
+ 
+ 	ret = dw_pcie_wait_for_link(pci);
+@@ -2745,6 +2796,43 @@
+ 	return ret;
+ }
+ 
++/*
++ * Keep the recalibration away from the whole system sleep transition. The Root
++ * Port saves its config space, including the Target Link Speed, and enters D3hot
++ * before qcom_pcie_suspend_noirq() runs, so stopping the worker there is too
++ * late. .complete() also runs if the suspend gets aborted, so the worker is
++ * always started again.
++ */
++static int qcom_pcie_pm_prepare(struct device *dev)
++{
++	const struct qcom_pcie_cfg *pcie_cfg = of_device_get_match_data(dev);
++	struct qcom_pcie *pcie;
++
++	if (pcie_cfg && pcie_cfg->firmware_managed)
++		return 0;
++
++	pcie = dev_get_drvdata(dev);
++	if (pcie && pcie->recalib_wq)
++		cancel_delayed_work_sync(&pcie->recalib_work);
++
++	return 0;
++}
++
++static void qcom_pcie_pm_complete(struct device *dev)
++{
++	const struct qcom_pcie_cfg *pcie_cfg = of_device_get_match_data(dev);
++	struct qcom_pcie *pcie;
++
++	if (pcie_cfg && pcie_cfg->firmware_managed)
++		return;
++
++	/* Take a stale reference right away, before the PHY warms up */
++	pcie = dev_get_drvdata(dev);
++	if (pcie)
++		qcom_pcie_recalib_arm_worker(pcie, pcie->recalib_ref_stale ?
++					     0 : QCOM_PCIE_RECALIB_INTERVAL_MS);
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2758,10 +2846,6 @@
+ 	if (!pcie)
+ 		return 0;
+ 
+-	/* Recalibration touches config space, so it must not run past here */
+-	if (pcie->recalib_wq)
+-		cancel_delayed_work_sync(&pcie->recalib_work);
+-
+ 	ret = dw_pcie_suspend_noirq(pcie->pci);
+ 	if (ret)
+ 		return ret;
+@@ -2845,6 +2929,9 @@
+ 			goto disable_icc_cpu;
+ 		}
+ 
++		/* The link trains at the current temperature, see the worker */
++		pcie->recalib_ref_stale = true;
++
+ 		/*
+ 		 * Ignore -ENODEV & -EIO here since it is expected when no
+ 		 * endpoint is connected to the PCIe link.
+@@ -2873,8 +2960,6 @@
+ 
+ 	qcom_pcie_icc_opp_update(pcie);
+ 
+-	qcom_pcie_recalib_arm_worker(pcie);
+-
+ 	return 0;
+ disable_icc_mem:
+ 	icc_disable(pcie->icc_mem);
+@@ -2929,6 +3014,8 @@
+ DECLARE_PCI_FIXUP_EARLY(PCI_VENDOR_ID_QCOM, 0x1001, qcom_fixup_class);
+ 
+ static const struct dev_pm_ops qcom_pcie_pm_ops = {
++	.prepare = pm_sleep_ptr(qcom_pcie_pm_prepare),
++	.complete = pm_sleep_ptr(qcom_pcie_pm_complete),
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
+ };
+ 
